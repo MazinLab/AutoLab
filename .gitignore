@@ -1,5 +1,6 @@
 # Private to this machine — not for the public repo
 CLAUDE.md
+AGENTS.md
 .claude/
 docs/
 # Issue tracker database and logs stay local.
