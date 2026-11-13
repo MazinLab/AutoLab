@@ -157,3 +157,79 @@ def test_save_rejects_metadata_that_overwrites_artifact_fields(
             )
 
     assert not storage_dir.exists()
+
+
+def test_upload_mode_save_keeps_local_file_and_uploads_with_links(
+    engine: Engine, tmp_path: Path
+) -> None:
+    from labdata.session import MeasurementSession
+
+    with Session(engine) as session:
+        producer = create_entity(session, "instrument", {"name": "VNA"})
+        setup = create_entity(session, "experiment_setup", {"name": "CD 9"})
+        session.commit()
+
+    data_dir = tmp_path / "data"
+    with TestClient(
+        create_app(engine, settings=Settings(storage_root=tmp_path / "storage"))
+    ) as http:
+        result = MeasurementSession(
+            client=LabData(http),
+            spool=Spool(tmp_path / "spool"),
+            data_dir=data_dir,
+            producer_id=producer["id"],
+            setup_id=setup["accession"],
+        ).save(
+            np.arange(5, dtype="f8"),
+            kind="array",
+            name="IQ sweep",
+            extra={"temperature_mk": 95},
+        )
+
+    path = Path(result["path"])
+    assert result["pending"] is False
+    assert path.parent == data_dir.resolve() and path.is_file()
+    artifact = result["artifact"]
+    assert artifact["uri"].startswith("uploads/")
+    assert (tmp_path / "storage" / artifact["uri"]).read_bytes() == path.read_bytes()
+    assert artifact["checksum_sha256"] == result["checksum_sha256"]
+    assert artifact["name"] == "IQ sweep"
+    assert artifact["data_format"] == "hdf5"
+    assert artifact["schema_version"] == "1"
+    assert artifact["extra"] == {"temperature_mk": 95}
+    with Session(engine) as session:
+        edges = session.exec(select(ProvenanceEdge)).all()
+    assert {(edge.relation, edge.dst_id) for edge in edges} == {
+        ("produced_by", producer["id"]),
+        ("refers_to", setup["id"]),
+    }
+
+
+def test_upload_mode_saves_of_identical_bytes_stay_distinct(
+    engine: Engine, tmp_path: Path
+) -> None:
+    from labdata.session import MeasurementSession
+
+    with TestClient(
+        create_app(engine, settings=Settings(storage_root=tmp_path / "storage"))
+    ) as http:
+        session = MeasurementSession(
+            client=LabData(http), spool=Spool(tmp_path / "spool"), data_dir=tmp_path
+        )
+        first = session.save(
+            np.ones(4), kind="array", name="dark", extra={"temperature_mk": 95}
+        )
+        second = session.save(
+            np.ones(4), kind="array", name="bright", extra={"temperature_mk": 120}
+        )
+
+    assert first["checksum_sha256"] == second["checksum_sha256"]
+    assert first["artifact"]["id"] != second["artifact"]["id"]
+    assert (first["artifact"]["name"], first["artifact"]["extra"]) == (
+        "dark",
+        {"temperature_mk": 95},
+    )
+    assert (second["artifact"]["name"], second["artifact"]["extra"]) == (
+        "bright",
+        {"temperature_mk": 120},
+    )

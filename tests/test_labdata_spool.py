@@ -232,3 +232,32 @@ def test_identical_data_from_independent_saves_stays_distinct(
     assert first["path"] != second["path"]
     assert first["artifact"]["id"] != second["artifact"]["id"]
     assert _artifact_count(engine) == 2
+
+
+def test_http_403_stays_pending_with_a_tailnet_hint(
+    tmp_path: Path, caplog
+) -> None:
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, request=request, json={"detail": "no login"})
+
+    spool = Spool(tmp_path / "spool")
+    client = LabData(
+        httpx.Client(
+            transport=httpx.MockTransport(forbidden), base_url="http://catalog"
+        )
+    )
+    result = save(
+        np.zeros(2),
+        kind="array",
+        name="off tailnet",
+        storage_dir=tmp_path / "data",
+        client=client,
+        spool=spool,
+        upload=True,
+    )
+
+    assert result["pending"] is True and result["error"] is None
+    assert spool.flush(client) == 0
+    assert len(spool.pending()) == 1
+    assert not spool.dead()
+    assert "tailnet identity" in caplog.text

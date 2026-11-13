@@ -1,7 +1,7 @@
 """labdata operational CLI for instrument PCs.
 
-    python -m labdata flush    replay spooled registrations against the catalog
-    python -m labdata status   count pending / dead-lettered spool entries
+    python -m labdata flush    send spooled saves and log calls to the catalog
+    python -m labdata status   list pending / dead-lettered spool entries
 
 Both read the AUTOLAB_* environment (see labdata.config).
 """
@@ -16,6 +16,19 @@ from labdata.config import client_from_env, spool_from_env
 
 def _quarantined(spool) -> list:
     return sorted((spool.dir / "quarantine").glob("*"))
+
+
+def _label(spool, path) -> str:
+    try:
+        entry = spool.read(path)
+    except (OSError, UnicodeError, ValueError):
+        return f"{path.name}  (unreadable)"
+    kind = entry.get("kind", "register")
+    if kind == "log":
+        what = f'{entry["entity_type"]} "{entry["payload"].get("name", "")}"'
+    else:
+        what = f'"{entry.get("name") or entry.get("artifact", {}).get("name", "")}"'
+    return f"{path.name}  {kind} {what}"
 
 
 def _flush() -> int:
@@ -49,7 +62,7 @@ def _status() -> int:
     print(f"spool: {spool.dir}")
     print(f"pending: {len(pending)}")
     for path in pending[:20]:
-        print(f"  {path.name}")
+        print(f"  {_label(spool, path)}")
     print(f"dead-lettered: {len(dead)}")
     for path in dead[:20]:
         print(f"  dead/{path.name}")
@@ -62,7 +75,7 @@ def _status() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="labdata")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("flush", help="replay spooled registrations")
+    sub.add_parser("flush", help="send spooled entries to the catalog")
     sub.add_parser("status", help="show spool state")
     args = parser.parse_args(argv)
     if args.command == "flush":

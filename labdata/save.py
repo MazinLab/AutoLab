@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from labdata.client import LabData
-from labdata.spool import Spool, SpoolJournalError, is_retryable
+from labdata.spool import Spool, SpoolJournalError, describe, is_retryable
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,15 @@ def save(
     extra: Mapping[str, object] | None = None,
     *,
     subdir: str | Path = "",
+    upload: bool = False,
 ) -> dict:
+    """Write ``data`` to a file and catalog it, journaling first.
+
+    By default ``storage_dir`` is the shared artifact store as mounted here,
+    and the file is registered by its path in the store. With
+    ``upload=True`` it is any local directory: the file stays there and its
+    bytes go to the catalog over HTTP.
+    """
     metadata = dict(extra or {})
     reserved = sorted(_ARTIFACT_FIELDS & metadata.keys())
     if reserved:
@@ -78,29 +86,40 @@ def save(
     checksum_sha256 = _sha256(path)
     source_key = f"labdata:{op_id}"
 
-    artifact_payload = {
-        **metadata,
-        "name": name,
-        "uri": path.relative_to(storage_root).as_posix(),
-        "checksum_sha256": checksum_sha256,
-        "size_bytes": path.stat().st_size,
-        "data_format": data_format,
-        "media_type": media_type,
-        "role": "raw",
-        "schema_version": "1",
-    }
     edges = []
     if producer_id is not None:
-        edges.append({"relation": "produced_by", "dst_id": str(producer_id)})
-    edges.extend(
-        {"relation": "refers_to", "dst_id": str(related_id)}
-        for related_id in related_ids
-    )
-    entry = {
-        "source_key": source_key,
-        "artifact": artifact_payload,
-        "edges": edges,
-    }
+        edges.append(_link("produced_by", producer_id))
+    edges.extend(_link("refers_to", related_id) for related_id in related_ids)
+    if upload:
+        entry = {
+            "kind": "upload",
+            "source_key": source_key,
+            "path": str(path),
+            "name": name,
+            "metadata": {
+                **metadata,
+                "data_format": data_format,
+                "media_type": media_type,
+                "schema_version": "1",
+            },
+            "links": edges,
+        }
+    else:
+        entry = {
+            "source_key": source_key,
+            "artifact": {
+                **metadata,
+                "name": name,
+                "uri": path.relative_to(storage_root).as_posix(),
+                "checksum_sha256": checksum_sha256,
+                "size_bytes": path.stat().st_size,
+                "data_format": data_format,
+                "media_type": media_type,
+                "role": "raw",
+                "schema_version": "1",
+            },
+            "edges": edges,
+        }
 
     try:
         journal_path = spool.journal(op_id, entry)
@@ -129,13 +148,11 @@ def save(
         ) from exc
 
     try:
-        artifact = client.register_artifact(
-            artifact_payload, source_key, links=edges
-        )
+        artifact = spool.send(client, journal_path)
     except httpx.HTTPError as exc:
         if is_retryable(exc):
             logger.warning(
-                "catalog registration deferred for %s: %s", name, exc
+                "catalog registration deferred for %s: %s", name, describe(exc)
             )
             return {
                 "pending": True,
@@ -158,7 +175,6 @@ def save(
             "error": str(exc),
         }
 
-    journal_path.unlink(missing_ok=True)
     return {
         "pending": False,
         "artifact": artifact,
@@ -167,6 +183,14 @@ def save(
         "source_key": source_key,
         "error": None,
     }
+
+
+def _link(relation: str, ref: uuid.UUID | str) -> dict:
+    """Links name their target by UUID or, failing that, by accession code."""
+    try:
+        return {"relation": relation, "dst_id": str(uuid.UUID(str(ref)))}
+    except ValueError:
+        return {"relation": relation, "dst_accession": str(ref)}
 
 
 def _slug(name: str) -> str:

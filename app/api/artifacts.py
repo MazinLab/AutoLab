@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import uuid
@@ -20,15 +21,26 @@ from app.artifact_paths import (
 )
 from app.config import Settings
 from labcore.lineage import add_edge
+from labcore.models.base import EntityRegistry
 from labcore.models.edges import RelationType
 from labcore.models.entities import Artifact
-from labcore.service import create_entity, get_entity, supersede_artifact
+from labcore.service import (
+    create_entity,
+    get_by_accession,
+    get_entity,
+    supersede_artifact,
+)
 
 router = APIRouter(prefix="/api")
 
-# Attachments may annotate a record or refer to it; structural relations
-# (derived_from, part_of, supersedes) would put uploads into ancestry.
-_UPLOAD_RELATIONS = {RelationType.ANNOTATES, RelationType.REFERS_TO}
+# Attachments may annotate a record, refer to it, or name what produced them
+# (instrument data); structural relations (derived_from, part_of, supersedes)
+# would put uploads into ancestry.
+_UPLOAD_RELATIONS = {
+    RelationType.ANNOTATES,
+    RelationType.REFERS_TO,
+    RelationType.PRODUCED_BY,
+}
 
 _UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -55,6 +67,59 @@ def _canonicalize_artifact_uri(uri: object, storage_root: Path) -> str:
 def _canonicalize_payload_uri(data: dict, storage_root: Path) -> None:
     if "uri" in data:
         data["uri"] = _canonicalize_artifact_uri(data["uri"], storage_root)
+
+
+def _parse_json_form(raw: str | None, kind: type, label: str) -> list | dict:
+    if not raw:
+        return kind()
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        raise HTTPException(422, f"{label} must be JSON") from exc
+    if not isinstance(value, kind):
+        raise HTTPException(422, f"{label} must be a JSON {kind.__name__}")
+    return value
+
+
+def _upload_links(
+    session: SessionDep,
+    link_entity_id: uuid.UUID | None,
+    relation: str,
+    links: str | None,
+) -> list[tuple[RelationType, uuid.UUID]]:
+    """The single form link plus any JSON ``links`` ({relation, dst_id or
+    dst_accession}), validated up front so a bad link rejects the upload
+    before any bytes are stored."""
+    raw = _parse_json_form(links, list, "links")
+    if link_entity_id is not None:
+        raw.insert(0, {"relation": relation, "dst_id": str(link_entity_id)})
+    parsed = []
+    for link in raw:
+        if not isinstance(link, dict):
+            raise HTTPException(422, "each link must be an object")
+        try:
+            relation_type = RelationType(link.get("relation"))
+        except ValueError as exc:
+            raise HTTPException(
+                422, f"unknown relation {link.get('relation')!r}"
+            ) from exc
+        if relation_type not in _UPLOAD_RELATIONS:
+            raise HTTPException(
+                422,
+                "uploads may only annotate, refer_to, or be produced_by a record",
+            )
+        if "dst_id" in link:
+            try:
+                dst_id = uuid.UUID(str(link["dst_id"]))
+            except ValueError as exc:
+                raise HTTPException(422, "invalid link dst_id") from exc
+            target = get_entity(session, dst_id)
+        else:
+            target = get_by_accession(session, str(link.get("dst_accession")))
+        if target is None:
+            raise HTTPException(404, "link target not found")
+        parsed.append((relation_type, target["id"]))
+    return parsed
 
 
 def _discard_upload(target: Path, upload_dir: Path) -> None:
@@ -142,17 +207,42 @@ def upload_artifact(
     name: Annotated[str | None, Form()] = None,
     link_entity_id: Annotated[uuid.UUID | None, Form()] = None,
     relation: Annotated[str, Form()] = "annotates",
+    links: Annotated[str | None, Form()] = None,
+    metadata: Annotated[str | None, Form()] = None,
+    source_key: Annotated[str | None, Form()] = None,
 ) -> dict:
-    try:
-        relation_type = RelationType(relation)
-    except ValueError as exc:
-        raise HTTPException(422, f"unknown relation {relation!r}") from exc
-    if relation_type not in _UPLOAD_RELATIONS:
-        raise HTTPException(
-            422, "uploads may only annotate or refer_to a record"
-        )
-    if link_entity_id is not None and get_entity(session, link_entity_id) is None:
-        raise HTTPException(404, "link target not found")
+    """Store one file and catalog it.
+
+    Without ``source_key`` identical bytes deduplicate to the existing
+    artifact. With one, identity is the operation instead: a key already
+    cataloged returns its artifact (links re-applied, bytes not stored
+    again), and a new key always creates its own artifact, so two
+    acquisitions with identical bytes keep their own names and metadata.
+
+    ``links`` (JSON array of {relation, dst_id | dst_accession}) adds edges
+    alongside ``link_entity_id``; ``metadata`` (JSON object) supplies artifact fields
+    such as data_format or schema_version, with unknown keys landing in
+    ``extra``. A deduplicated upload still gets its links, but the existing
+    artifact keeps the fields it was first stored with.
+    """
+    targets = _upload_links(session, link_entity_id, relation, links)
+    fields = _parse_json_form(metadata, dict, "metadata")
+    if source_key:
+        registry = session.exec(
+            select(EntityRegistry).where(EntityRegistry.source_key == source_key)
+        ).one_or_none()
+        if registry is not None:
+            if registry.entity_type != "artifact":
+                raise HTTPException(
+                    422, f"source_key {source_key!r} belongs to a {registry.entity_type}"
+                )
+            artifact = get_entity(session, registry.id)
+            assert artifact is not None
+            for relation_type, dst_id in targets:
+                add_edge(
+                    session, artifact["id"], relation_type, dst_id, actor_id=actor
+                )
+            return {**artifact, "deduplicated": True}
 
     settings: Settings = request.app.state.settings
     storage_root: Path = settings.storage_root
@@ -190,7 +280,7 @@ def upload_artifact(
                 out.write(chunk)
 
         checksum = digest.hexdigest()
-        duplicate = session.exec(
+        duplicate = None if source_key else session.exec(
             select(Artifact).where(
                 Artifact.checksum_sha256 == checksum,
                 Artifact.size_bytes == size,
@@ -219,26 +309,28 @@ def upload_artifact(
                 session,
                 "artifact",
                 {
+                    "media_type": file.content_type
+                    or "application/octet-stream",
+                    "data_format": suffix,
+                    **fields,
                     "name": (name or "").strip() or filename,
                     "uri": target.relative_to(storage_root).as_posix(),
                     "checksum_sha256": checksum,
                     "size_bytes": size,
-                    "media_type": file.content_type
-                    or "application/octet-stream",
-                    "data_format": suffix,
                     # Uploads are originals: raw + checksum arms the
                     # immutability guard on uri/checksum/size patches.
                     "role": "raw",
                 },
                 actor_id=actor,
+                source_key=source_key or None,
             )
-        if link_entity_id is not None:
+            if artifact["uri"] != target.relative_to(storage_root).as_posix():
+                # A concurrent request with the same key won the insert.
+                _discard_upload(target, upload_dir)
+                deduplicated = True
+        for relation_type, dst_id in targets:
             add_edge(
-                session,
-                artifact["id"],
-                relation_type,
-                link_entity_id,
-                actor_id=actor,
+                session, artifact["id"], relation_type, dst_id, actor_id=actor
             )
     except HTTPException:
         _discard_upload(target, upload_dir)

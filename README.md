@@ -430,41 +430,107 @@ attribution.
 
 ## Instrument data
 
-Install the `labdata` extra (the Docker image includes it). `save()` writes a
-file to the shared store and registers it in one call. The write-ahead spool
-journals each registration before contacting the catalog, so an outage loses
-nothing. Network errors, 5xx, and 429 stay pending for `flush()`. Other HTTP
-errors move the entry to `dead/` and come back in `result["error"]`.
+The `labdata` package records measurements, analyses, and data files from
+Python scripts and notebooks. Install the `labdata` extra (the Docker image
+includes it). Everything goes over HTTP, so a machine needs only network
+access to the catalog.
 
 ```python
-from pathlib import Path
+import labdata
 
-import numpy as np
-
-from labdata import LabData, Spool, save
-
-spool = Spool(Path("labdata-spool"))
-with LabData.for_url("http://localhost:8000") as client:
-    result = save(
-        np.arange(16),
-        kind="array",
-        name="VNA sweep",
-        storage_dir=Path("artifact_store"),
-        client=client,
-        spool=spool,
-    )
-    spool.flush(client)
+run = labdata.log_measurement(
+    "FL-A power sweep",
+    setup="ES-2026-0009",          # accession code or UUID
+    device="DEV-2026-0005",
+    kind="power_sweep",
+    results={"n_resonators": 384, "qi_median": 2.1e5},   # units go in the key name
+    figures=[fig],                 # anything with .savefig -> PNG
+    files=["fits.parquet"],        # uploaded as is
+    body="Notes in markdown.",
+)
+labdata.log_analysis(
+    "Mattis-Bardeen fit", source=run, results={"tc_k": 1.28}, figures=[fig2],
+)
 ```
 
-On instrument PCs, `labdata.config.session_from_env()` builds a session from
-`AUTOLAB_URL`, `AUTOLAB_ACTOR_ID`, `AUTOLAB_STORAGE_DIR`, and
-`AUTOLAB_SPOOL_DIR`. `python -m labdata flush` and `python -m labdata status`
-manage the spool.
+`log_measurement` creates a measurement run that is `measured_in` the
+setup, `refers_to` the device or wafer, and `performed_on` the instrument.
+`log_analysis` creates an analysis run `derived_from` its source (a run or
+an Experiment note, or a list of them) that `refers_to` its software. It
+also records the git commit of the working directory, with a `-dirty`
+suffix when tracked files have uncommitted changes. These are the same edges the web
+forms make.
 
-Artifacts resolve beneath `AUTOLAB_STORAGE_ROOT`. Writers and the app must see
-the same directory. Once an artifact has a checksum, its URI, checksum, size,
-media type, format, role, and schema version are immutable. Corrections go
-through `POST /api/artifacts/{id}/supersede`, which adds a new artifact and a
+References take an accession code, a UUID, or a record returned by an
+earlier call. The project is `project=` if given, otherwise the project of
+the setup, device, wafer, or source. Result keys must match
+`[A-Za-z0-9_./%+-]+`. Values are numbers or strings, and numpy scalars are
+converted. Figures and files are uploaded and `annotates` the record, so
+they show on its page. Each call returns the created record.
+
+### Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `AUTOLAB_URL` | Catalog base URL. Required. |
+| `AUTOLAB_ACTOR_ID` | Person or agent UUID to write as. Optional on the tailnet, where the server attributes writes to your login. |
+| `AUTOLAB_INSTRUMENT_ID` | Instrument (UUID or accession) that runs logged from this machine are `performed_on`. Optional. |
+| `AUTOLAB_SPOOL_DIR` | Outbox for unsent calls. Default `~/.autolab-spool`. |
+| `AUTOLAB_DATA_DIR` | Where `save()` keeps its files. Default `~/autolab-data`. |
+| `AUTOLAB_STORAGE_DIR` | The shared artifact store as mounted here. Optional; see below. |
+| `AUTOLAB_TIMEOUT_S` | HTTP timeout for small calls. Default 5. Uploads allow 10 minutes. |
+
+Writes require a tailnet login. Off the tailnet the catalog answers 403.
+
+### Offline
+
+Each call is written to the spool before the catalog is contacted. The
+spool entry holds the payload, the references, and copies of the files, with
+figures already rendered. If the catalog is unreachable, returns 5xx or
+429, or refuses the write with 401 or 403, the call returns a stub with
+`"pending": True` and nothing is lost. Run `python -m labdata flush` later
+to send it, and `python -m labdata status` to list what is waiting. A stub
+can be passed as `source=` to a later call; flush sends the two in order.
+Replays are idempotent: every record and every upload carries its own
+`source_key`, so a resend after a lost response creates nothing new. Any
+other 4xx (an unknown accession, for example) moves the entry to `dead/` in
+the spool and raises. A call that refers to a pending record whose entry
+landed in `dead/` or `quarantine/` stays pending until that entry is fixed
+and flushed.
+
+### Arrays and tables
+
+`MeasurementSession.save()` writes an array to HDF5 or a table to Parquet
+and catalogs it, linked to the session's setup, device, and run.
+
+```python
+from labdata.config import session_from_env
+
+session = session_from_env(setup_id="ES-2026-0009")
+result = session.save(iq, kind="array", name="IQ sweep 001")
+```
+
+The file stays in `AUTOLAB_DATA_DIR` and its bytes are uploaded. The same
+spool covers it: an outage leaves the entry pending for `flush`. Unlike the
+log calls, `save()` never raises on a permanent rejection; it moves the
+entry to `dead/` and returns the error in `result["error"]`.
+
+The session's `producer_id` is what its artifacts are `produced_by` (by
+default `AUTOLAB_ACTOR_ID`). Its `instrument_id` (default
+`AUTOLAB_INSTRUMENT_ID`) is what `session.start_run(...)` and
+`session.log_measurement(...)` link as `performed_on`; with no instrument
+there is no such edge. `session.log_measurement(...)` also defaults to the
+session's setup and device. `session.log_analysis(...)` takes no defaults
+from the session.
+
+With `AUTOLAB_STORAGE_DIR` set, `save()` instead writes into the shared
+store and registers the file by its path. This needs the store mounted on
+the instrument PC, and the server checks that the file is there. Artifacts
+resolve beneath `AUTOLAB_STORAGE_ROOT` on the server.
+
+Once an artifact has a checksum, its URI, checksum, size, media type,
+format, role, and schema version are immutable. Corrections go through
+`POST /api/artifacts/{id}/supersede`, which adds a new artifact and a
 `supersedes` edge. The watcher service files a `review_task` for any file in
 the store that nobody registered.
 

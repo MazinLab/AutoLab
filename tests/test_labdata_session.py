@@ -39,6 +39,7 @@ def lab(engine: Engine, tmp_path: Path):
                 storage_dir=storage_dir,
                 spool=Spool(tmp_path / "spool"),
                 producer_id=instrument["id"],
+                instrument_id=instrument["id"],
                 setup_id=setup["id"],
                 device_id=device["id"],
             ),
@@ -67,10 +68,24 @@ def test_start_run_creates_semantic_edges(engine: Engine, lab: dict) -> None:
     assert run["kind"] == "iq_sweep"
     assert _edges(engine, run["id"]) == {
         ("measured_in", str(lab["setup"]["id"])),
-        ("performed_on", str(lab["device"]["id"])),
-        ("produced_by", str(lab["instrument"]["id"])),
+        ("refers_to", str(lab["device"]["id"])),
+        ("performed_on", str(lab["instrument"]["id"])),
     }
     assert lab["session"].run_id == run["id"]
+
+
+def test_start_run_without_instrument_links_no_performed_on(
+    engine: Engine, lab: dict
+) -> None:
+    # The producer is often the writing agent; a run is never performed_on it.
+    session = lab["session"]
+    session.producer_id = session.client.actor_id
+    session.instrument_id = None
+    run = session.start_run("Dark sweep", source_key="vna:run:agent")
+    assert {relation for relation, _ in _edges(engine, run["id"])} == {
+        "measured_in",
+        "refers_to",
+    }
 
 
 def test_start_run_replays_idempotently(engine: Engine, lab: dict) -> None:
@@ -106,11 +121,13 @@ def test_session_from_env_builds_configured_session(
     )
     monkeypatch.setenv("AUTOLAB_STORAGE_DIR", str(tmp_path / "store"))
     monkeypatch.setenv("AUTOLAB_SPOOL_DIR", str(tmp_path / "spool"))
+    monkeypatch.setenv("AUTOLAB_INSTRUMENT_ID", "INS-2026-0001")
     built = session_from_env(setup_id="01900000-0000-7000-8000-000000000001")
     try:
         assert str(built.client.http.base_url) == "http://catalog.example:8000"
         assert built.client.actor_id == "01900000-0000-7000-8000-000000000042"
         assert built.producer_id == "01900000-0000-7000-8000-000000000042"
+        assert built.instrument_id == "INS-2026-0001"
         assert built.storage_dir == tmp_path / "store"
         assert built.spool.dir == tmp_path / "spool"
         assert built.setup_id == "01900000-0000-7000-8000-000000000001"
@@ -142,3 +159,32 @@ def test_cli_status_and_flush_on_empty_spool(
     # empty spool: flush never touches the network and exits clean
     assert main(["flush"]) == 0
     assert "registered 0" in capsys.readouterr().out
+
+
+def test_cli_status_lists_a_spooled_log_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    import httpx
+
+    from labdata.__main__ import main
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("catalog unreachable", request=request)
+
+    spool = Spool(tmp_path / "spool")
+    session = MeasurementSession(
+        client=LabData(
+            httpx.Client(transport=httpx.MockTransport(down), base_url="http://x")
+        ),
+        spool=spool,
+    )
+    assert session.log_measurement("power sweep")["pending"] is True
+
+    monkeypatch.setenv("AUTOLAB_URL", "http://catalog.example:8000")
+    monkeypatch.setenv("AUTOLAB_SPOOL_DIR", str(spool.dir))
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "pending: 1" in out
+    assert 'log measurement_run "power sweep"' in out
