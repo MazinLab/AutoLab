@@ -73,6 +73,22 @@ describe("AnalysisResults", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("blocks saving while a renamed key collides, so no stored value is deleted", async () => {
+    render(
+      <MemoryRouter>
+        <AnalysisResults analysis={analysis} canWrite etag={'"v3"'} onChanged={vi.fn()} summaries={[]} />
+      </MemoryRouter>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Edit results" }));
+    const key = screen.getByLabelText("Key for q_i");
+    await userEvent.clear(key);
+    await userEvent.type(key, "film");
+    const save = screen.getByRole("button", { name: "Save results" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await userEvent.click(save);
+    expect(apiMocks.patchEntity).not.toHaveBeenCalled();
+  });
+
   it("lists summaries, joins another by search, and leaves one", async () => {
     const onChanged = vi.fn();
     render(

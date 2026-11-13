@@ -71,10 +71,13 @@ export const WORK_BLOCKS: WorkBlockSpec[] = [
   },
   { key: "fab_step", label: "Fab steps", slug: "fab-steps", direct: false },
   { key: "fab_note", label: "Fab notes", slug: "fab-notes", direct: false },
+  // Indirect: wafer measurements belong through their wafer; device
+  // measurements name the project themselves.
   {
     key: "measurement_run",
-    label: "Wafer measurements",
+    label: "Measurements",
     slug: "wafer-measurements",
+    template: "Device Measurement",
     direct: false,
   },
   { key: "design", label: "Designs", slug: "designs", template: "Design", direct: true },
@@ -502,6 +505,12 @@ export function ProjectPage({
             >
               {isEditing ? "Close editor" : "Edit"}
             </button>
+            <Link
+              className="entity-action-link"
+              to={`/project/${encodeURIComponent(entity.id)}/matrix`}
+            >
+              Matrix
+            </Link>
             <button
               aria-expanded={showAddWork}
               className="secondary-button"

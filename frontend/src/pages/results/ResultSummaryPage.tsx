@@ -14,7 +14,7 @@ import {
   type SearchResult,
 } from "../../api/client";
 import { entityRoute } from "../entity/entityRoute";
-import { formatResultValue, tableToCsv } from "./resultsTable";
+import { downloadCsv, formatResultValue, tableToCsv } from "./resultsTable";
 import "./results.css";
 
 interface ResultSummaryPageProps {
@@ -167,13 +167,7 @@ export function ResultSummaryPage({ summary, etag, onChanged }: ResultSummaryPag
     if (!table) {
       return;
     }
-    const blob = new Blob([tableToCsv(table)], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `${summary.accession}.csv`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(tableToCsv(table), `${summary.accession}.csv`);
   }
 
   if (error && !table) {

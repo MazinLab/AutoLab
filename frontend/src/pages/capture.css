@@ -291,6 +291,15 @@ textarea:focus-visible {
   background: transparent;
 }
 
+/* A link styled as a button stretches with a taller neighbor in a flex row
+   (a wrapped button label on a phone); keep its text centered. */
+a.primary-button,
+a.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .primary-button:disabled,
 .secondary-button:disabled {
   cursor: wait;
@@ -1116,4 +1125,50 @@ textarea:focus-visible {
 
 .results-editor-invalid {
   border-color: #a63d2f;
+}
+
+/* Fab step parameters: recipe keys label their own inputs; the template
+   field rules size labels and inputs for whole fields, so undo that here. */
+.step-params .results-editor {
+  margin-bottom: 8px;
+}
+
+.step-params .step-param-key {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.step-params-remember {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0 !important;
+}
+
+.template-field .step-params-remember input {
+  width: auto;
+  min-height: 0;
+}
+
+.multi-pick-list {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+  padding: 0;
+  gap: 6px;
+  list-style: none;
+}
+
+.multi-pick-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 999px;
+  font-size: 0.85rem;
+}
+
+.uncertain-batch p {
+  margin: 0 0 6px;
 }

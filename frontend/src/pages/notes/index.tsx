@@ -12,13 +12,20 @@ import {
   createEntity,
   resolveAccession,
   searchEntities,
-  uploadArtifact,
   type Entity,
   type EntityLink,
   type SearchResult,
 } from "../../api/client";
+import {
+  AttachSources,
+  AttachmentList,
+  mergeFiles,
+  pastedFiles,
+  uploadFilesTo,
+} from "../../components/attachments";
 import { Markdown } from "../../components/Markdown";
 import { enqueueCreate, isNetworkFailure } from "../../offline/outbox";
+import { ReadOnlyBanner, useCanWrite } from "../../shell/connection";
 import "./notes.css";
 
 interface MentionTrigger {
@@ -42,10 +49,6 @@ function findMentionTrigger(value: string, cursor: number): MentionTrigger | nul
 
 function quickNoteName(body: string): string {
   return body.trim().split(/\r?\n/, 1)[0]?.trim() || "Quick note";
-}
-
-function fileKey(file: File): string {
-  return `${file.name}:${file.size}`;
 }
 
 function bodyAccessions(body: string): string[] {
@@ -90,6 +93,7 @@ async function collectReferences(
 }
 
 export function QuickNotePage(): ReactElement {
+  const canWrite = useCanWrite();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // /notes/new?mention=W-2026-0001 (the entity page's "+ New note" button)
   // seeds the note with a reference token; it resolves at submit like any
@@ -180,31 +184,6 @@ export function QuickNotePage(): ReactElement {
     setAttachmentsDropped(false);
   }
 
-  // Upload each file on its own so one failure never hides the others;
-  // returns the files that failed with their error messages.
-  async function uploadAttachmentsTo(
-    noteId: string,
-    files: File[],
-  ): Promise<{ failed: File[]; errors: Record<string, string> }> {
-    const failed: File[] = [];
-    const errors: Record<string, string> = {};
-    for (const file of files) {
-      try {
-        await uploadArtifact(file, {
-          linkEntityId: noteId,
-          relation: "annotates",
-        });
-      } catch (uploadError: unknown) {
-        failed.push(file);
-        errors[fileKey(file)] =
-          uploadError instanceof Error
-            ? uploadError.message
-            : "The upload failed.";
-      }
-    }
-    return { failed, errors };
-  }
-
   // Failed uploads keep their File objects, so they can be retried against
   // the already-created note without recapturing anything.
   async function retryUploads(): Promise<void> {
@@ -213,7 +192,7 @@ export function QuickNotePage(): ReactElement {
     }
     setIsSubmitting(true);
     try {
-      const { failed, errors } = await uploadAttachmentsTo(
+      const { failed, errors } = await uploadFilesTo(
         createdEntity.id,
         attachments,
       );
@@ -225,26 +204,8 @@ export function QuickNotePage(): ReactElement {
     }
   }
 
-  function addAttachments(picked: FileList | null): void {
-    if (!picked || picked.length === 0) {
-      return;
-    }
-    // Copy now: Safari empties this FileList in place when the input is
-    // cleared, which happens before React runs the updater.
-    const files = Array.from(picked);
-    setAttachments((current) => {
-      const next = [...current];
-      for (const file of files) {
-        const isDuplicate = next.some(
-          (existing) =>
-            existing.name === file.name && existing.size === file.size,
-        );
-        if (!isDuplicate) {
-          next.push(file);
-        }
-      }
-      return next;
-    });
+  function addAttachments(files: File[]): void {
+    setAttachments((current) => mergeFiles(current, files));
   }
 
   function removeAttachment(index: number): void {
@@ -303,10 +264,7 @@ export function QuickNotePage(): ReactElement {
       // The note exists now; a failed upload must not undo or hide it, so
       // each file is tried on its own. Failed files STAY selected with
       // their error, ready to retry — a camera shot is unrecoverable.
-      const { failed, errors } = await uploadAttachmentsTo(
-        note.id,
-        attachments,
-      );
+      const { failed, errors } = await uploadFilesTo(note.id, attachments);
 
       setCreatedEntity(note);
       setCreatedReferences(references);
@@ -374,6 +332,7 @@ export function QuickNotePage(): ReactElement {
 
   return (
     <section className="page-panel capture-page">
+      <ReadOnlyBanner />
       <p className="eyebrow">Notebook</p>
       <h1>Quick note</h1>
       <p className="lede">
@@ -423,6 +382,13 @@ export function QuickNotePage(): ReactElement {
               <textarea
                 id="quick-note-body"
                 onChange={updateBody}
+                onPaste={(event) => {
+                  const files = pastedFiles(event.clipboardData);
+                  if (files.length > 0) {
+                    event.preventDefault();
+                    addAttachments(files);
+                  }
+                }}
                 placeholder="What happened? Link records with [[accession]]."
                 ref={textareaRef}
                 required
@@ -451,58 +417,17 @@ export function QuickNotePage(): ReactElement {
             ) : null}
           </div>
         ) : null}
-        <div className="quick-note-attachments">
-          <label className="attachment-browse attach-source">
-            Take photo
-            <input
-              accept="image/*"
-              aria-label="Take a photo to attach"
-              capture="environment"
-              disabled={isSubmitting}
-              onChange={(event) => {
-                addAttachments(event.target.files);
-                event.target.value = "";
-              }}
-              type="file"
-            />
-          </label>
-          <label className="attachment-browse attach-source">
-            Choose files
-            <input
-              aria-label="Attach files"
-              disabled={isSubmitting}
-              multiple
-              onChange={(event) => {
-                addAttachments(event.target.files);
-                event.target.value = "";
-              }}
-              type="file"
-            />
-          </label>
-        </div>
-        {attachments.length > 0 ? (
-          <ul className="attachment-list">
-            {attachments.map((file, index) => (
-              <li key={`${file.name}-${file.size}`}>
-                <span className="attachment-name">{file.name}</span>
-                {uploadErrors[fileKey(file)] ? (
-                  <span className="attachment-error">
-                    {uploadErrors[fileKey(file)]}
-                  </span>
-                ) : null}
-                <button
-                  aria-label={`Remove ${file.name}`}
-                  className="text-button"
-                  disabled={isSubmitting}
-                  onClick={() => removeAttachment(index)}
-                  type="button"
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+        <AttachSources
+          className="quick-note-attachments"
+          disabled={isSubmitting}
+          onAdd={addAttachments}
+        />
+        <AttachmentList
+          disabled={isSubmitting}
+          errors={uploadErrors}
+          files={attachments}
+          onRemove={removeAttachment}
+        />
         {submitError ? (
           <p aria-live="polite" className="form-message form-message--error">
             {submitError}
@@ -563,7 +488,11 @@ export function QuickNotePage(): ReactElement {
             ) : null}
           </div>
         ) : null}
-        <button className="primary-button" disabled={isSubmitting} type="submit">
+        <button
+          className="primary-button"
+          disabled={isSubmitting || !canWrite}
+          type="submit"
+        >
           {isSubmitting ? "Saving…" : "Save note"}
         </button>
       </form>

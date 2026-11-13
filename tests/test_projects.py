@@ -251,6 +251,31 @@ def test_report_counts_direct_and_indirect_work(
     assert other_wafer["id"] not in event_ids
 
 
+def test_measurement_run_counts_once_when_member_and_wafer_referrer(
+    session: Session, project: dict
+) -> None:
+    wafer = create_entity(session, "wafer", {"name": "W", "project_id": project["id"]})
+    device = create_entity(session, "device", {"name": "D", "project_id": project["id"]})
+    for links in (
+        [{"relation": "refers_to", "dst_id": wafer["id"]}],
+        [{"relation": "refers_to", "dst_id": device["id"]}],
+    ):
+        create_entity(
+            session, "measurement_run", {"name": "M", "project_id": project["id"]}, links=links
+        )
+    create_entity(
+        session,
+        "measurement_run",
+        {"name": "wafer only"},
+        links=[{"relation": "refers_to", "dst_id": wafer["id"]}],
+    )
+
+    block = project_report(session, project["id"])["work"]["measurement_run"]
+
+    assert block["count"] == 3
+    assert len({r["id"] for r in block["recent"]}) == 3
+
+
 def test_overdue_counts_open_past_due_milestones(session: Session, project: dict) -> None:
     create_item(
         session,

@@ -90,6 +90,41 @@ a:focus-visible {
   text-transform: uppercase;
 }
 
+/* Writes will be refused (off the lab tailnet). The chip rides in the
+   mobile header, where the sidebar status line is hidden. */
+.readonly-chip {
+  padding: 4px 10px;
+  border: 1px solid #c98a2b;
+  border-radius: 999px;
+  color: #6b4100;
+  background: #f8e7c6;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.readonly-banner {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid #c98a2b;
+  border-left-width: 5px;
+  border-radius: 10px;
+  color: #5c3800;
+  background: #f8e7c6;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+/* A fieldset used only to disable a whole form. */
+.form-lock {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .sidebar {
   position: fixed;
   z-index: 30;

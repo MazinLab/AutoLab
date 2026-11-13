@@ -788,3 +788,185 @@
   margin: 16px 0 6px;
   font-size: 0.95rem;
 }
+
+/* Running log on experiment setups. Colors derive from the theme's text
+   color so every theme stays legible without per-theme rules. */
+.log-composer {
+  display: grid;
+  margin-top: 12px;
+  gap: 10px;
+}
+
+.log-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.end-setup-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.end-setup-form label {
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.end-setup-form .form-message {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.setup-ended {
+  font-weight: 700;
+}
+
+.setup-log-entries {
+  display: grid;
+  margin: 18px 0 0;
+  padding: 0;
+  gap: 12px;
+  list-style: none;
+}
+
+.log-entry-meta,
+.log-record {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 0.8rem;
+}
+
+.log-entry-meta a {
+  margin-left: auto;
+}
+
+.log-entry-body {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+/* .note-card p sizes for one-line captions; log bodies are read in full. */
+.note-card .log-entry-body p {
+  font-size: 0.95rem;
+}
+
+.log-entry-files {
+  display: grid;
+  margin-top: 10px;
+  gap: 10px;
+}
+
+.log-record {
+  padding: 6px 12px;
+  border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent);
+}
+
+.log-record a {
+  font-weight: 750;
+}
+
+.fab-flow-params {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 6px 0 0;
+  padding: 0;
+  gap: 4px 14px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+
+/* Several steps at once: a row of fields per step on desktop, a card per
+   step on a phone. Borders derive from the text color so every theme
+   stays legible. */
+.step-table {
+  display: grid;
+  margin-top: 14px;
+  gap: 10px;
+}
+
+.step-table-rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+}
+
+.step-table-row {
+  display: grid;
+  grid-template-columns: 40px 1fr auto;
+  align-items: end;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 12px;
+}
+
+.step-table-row > label,
+.step-table-params,
+.step-table-notes {
+  grid-column: 1 / -1;
+}
+
+.step-table-row > .fab-flow-index {
+  grid-column: 1;
+}
+
+.step-table-row > .icon-button {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.step-table label {
+  display: grid;
+  gap: 3px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+/* Size only: borders and colors come from each theme's input rules. */
+.step-table input,
+.step-table select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px;
+  font-weight: 400;
+}
+
+.step-table-params {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 6px;
+}
+
+.step-table-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (min-width: 900px) {
+  .step-table-row {
+    grid-template-columns:
+      40px minmax(170px, 1.1fr) minmax(120px, 1fr) minmax(120px, 1fr)
+      minmax(0, 1.6fr) minmax(140px, 1.4fr) auto;
+  }
+
+  .step-table-row > label,
+  .step-table-params,
+  .step-table-notes,
+  .step-table-row > .fab-flow-index,
+  .step-table-row > .icon-button {
+    grid-column: auto;
+    grid-row: auto;
+  }
+}

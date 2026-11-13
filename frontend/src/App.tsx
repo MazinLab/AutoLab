@@ -7,6 +7,7 @@ import { BrowsePage } from "./pages/browse/BrowsePage";
 import { EntityPage } from "./pages/entity/EntityPage";
 import { MountPage } from "./pages/mount";
 import { NewEntityPage } from "./pages/new";
+import { ProjectMatrixPage } from "./pages/project/ProjectMatrixPage";
 import { QuickNotePage } from "./pages/notes";
 import { ReviewQueuePage } from "./pages/queue";
 import { ScanPage } from "./pages/scan";
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="/e/:accession" element={<AccessionResolverPage />} />
         <Route path="/entity/:id" element={<EntityPage />} />
         <Route path="/new" element={<NewEntityPage />} />
+        <Route path="/project/:id/matrix" element={<ProjectMatrixPage />} />
         <Route path="/notes/new" element={<QuickNotePage />} />
         <Route path="/queue" element={<ReviewQueuePage />} />
         <Route path="/scan" element={<ScanPage />} />

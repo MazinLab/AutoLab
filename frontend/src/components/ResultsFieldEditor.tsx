@@ -25,8 +25,15 @@ interface Row {
 
 interface ResultsFieldEditorProps {
   value: Record<string, ResultValue>;
-  onChange: (next: Record<string, ResultValue>) => void;
+  // `valid` is false while any row would be left out of `next` (bad or
+  // duplicate key, missing value): saving then would delete that row.
+  onChange: (next: Record<string, ResultValue>, valid: boolean) => void;
   disabled?: boolean;
+  // What a row is called in labels and buttons ("result", "parameter").
+  noun?: string;
+  // Rows may leave the value blank (a recipe parameter with no default);
+  // a blank value is reported as "".
+  optionalValues?: boolean;
 }
 
 function rowsFrom(value: Record<string, ResultValue>): Row[] {
@@ -37,23 +44,23 @@ function rowsFrom(value: Record<string, ResultValue>): Row[] {
   }));
 }
 
-function rowProblem(row: Row, rows: Row[]): string | null {
+function rowProblem(row: Row, rows: Row[], optionalValues: boolean): string | null {
   if (!RESULT_KEY_RE.test(row.key)) {
     return "Keys use letters, digits and _ . / % + - only; put units in the name (base_temp_mk).";
   }
   if (rows.some((other) => other.id !== row.id && other.key === row.key)) {
     return `${row.key} is already listed.`;
   }
-  if (row.raw.trim() === "") {
+  if (row.raw.trim() === "" && !optionalValues) {
     return "Enter a value.";
   }
   return null;
 }
 
-function toMap(rows: Row[]): Record<string, ResultValue> {
+function toMap(rows: Row[], optionalValues: boolean): Record<string, ResultValue> {
   const map: Record<string, ResultValue> = {};
   for (const row of rows) {
-    if (rowProblem(row, rows) === null) {
+    if (rowProblem(row, rows, optionalValues) === null) {
       map[row.key] = parseResultValue(row.raw);
     }
   }
@@ -64,6 +71,8 @@ export function ResultsFieldEditor({
   value,
   onChange,
   disabled = false,
+  noun = "result",
+  optionalValues = false,
 }: ResultsFieldEditorProps): ReactElement {
   // Drafts are seeded once from `value`; afterwards the editor owns them and
   // reports the valid subset upward, so what is displayed is what is saved.
@@ -75,12 +84,15 @@ export function ResultsFieldEditor({
 
   function commit(next: Row[]): void {
     setRows(next);
-    onChange(toMap(next));
+    onChange(
+      toMap(next, optionalValues),
+      next.every((row) => rowProblem(row, next, optionalValues) === null),
+    );
   }
 
   function add(): void {
     const candidate: Row = { id: nextId, key: newKey.trim(), raw: newValue };
-    const problem = rowProblem(candidate, [...rows, candidate]);
+    const problem = rowProblem(candidate, [...rows, candidate], optionalValues);
     if (problem) {
       setNewError(problem);
       return;
@@ -95,7 +107,7 @@ export function ResultsFieldEditor({
   return (
     <div className="results-editor">
       {rows.map((row) => {
-        const problem = rowProblem(row, rows);
+        const problem = rowProblem(row, rows, optionalValues);
         return (
           <div className="results-editor-row" key={row.id}>
             <input
@@ -138,15 +150,15 @@ export function ResultsFieldEditor({
       })}
       <div className="results-editor-row results-editor-row--new">
         <input
-          aria-label="New result key"
+          aria-label={`New ${noun} key`}
           disabled={disabled}
           onChange={(event) => setNewKey(event.target.value)}
-          placeholder="key (e.g. base_temp_mk)"
+          placeholder={`key (e.g. ${noun === "result" ? "base_temp_mk" : "time_s"})`}
           type="text"
           value={newKey}
         />
         <input
-          aria-label="New result value"
+          aria-label={`New ${noun} ${optionalValues ? "default" : "value"}`}
           disabled={disabled}
           onChange={(event) => setNewValue(event.target.value)}
           onKeyDown={(event) => {
@@ -155,12 +167,12 @@ export function ResultsFieldEditor({
               add();
             }
           }}
-          placeholder="value"
+          placeholder={optionalValues ? "default (optional)" : "value"}
           type="text"
           value={newValue}
         />
         <button className="text-button" disabled={disabled} onClick={add} type="button">
-          Add result
+          Add {noun}
         </button>
         {newError ? (
           <p className="form-message form-message--error results-editor-problem">{newError}</p>

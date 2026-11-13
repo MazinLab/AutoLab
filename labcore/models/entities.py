@@ -131,13 +131,19 @@ class FabRecipe(ProjectMemberMixin, TypedEntityMixin, table=True):
 
     __tablename__ = "fab_recipe"
     body: str = ""
+    # Parameters a step run with this recipe is expected to record
+    # ([{"key": "time_s", "default": 60}]), so the step form can prompt for
+    # them and the project matrix lines them up across wafers.
+    param_defs: list = Field(default_factory=list, sa_type=JSON_VARIANT)
 
 
 class FabStep(TypedEntityMixin, table=True):
     """An ordered fabrication step; wafer, recipe, and machine link by edges.
 
-    The body holds run notes: the values that changed this time (etch
-    duration, thickness) against the recipe's stable procedure.
+    ``params`` holds the values that changed this time (etch duration,
+    thickness) against the recipe's stable procedure, keyed like analysis
+    results; the body holds free-form run notes. ``performed_at`` is when
+    the step really happened, since steps are often transcribed later.
     """
 
     __tablename__ = "fab_step"
@@ -145,6 +151,8 @@ class FabStep(TypedEntityMixin, table=True):
     step_index: int = 0
     recipe: str = ""
     body: str = ""
+    performed_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
+    params: dict = Field(default_factory=dict, sa_type=JSON_VARIANT)
 
 
 class SubstrateBatch(ProjectMemberMixin, TypedEntityMixin, table=True):
@@ -196,13 +204,15 @@ class ExperimentSetup(ProjectMemberMixin, TypedEntityMixin, table=True):
     layout_evaluation: dict = Field(default_factory=dict, sa_type=JSON_VARIANT)
 
 
-class MeasurementRun(TypedEntityMixin, table=True):
+class MeasurementRun(ProjectMemberMixin, TypedEntityMixin, table=True):
     """A data-taking activity performed with cataloged experimental context."""
 
     __tablename__ = "measurement_run"
     kind: str = ""
     started_at: datetime | None = Field(default=None, sa_type=UTCDateTime)
     body: str = ""
+    # Measured values keyed like analysis results (units in the key name).
+    results: dict = Field(default_factory=dict, sa_type=JSON_VARIANT)
 
 
 class AnalysisRun(ProjectMemberMixin, TypedEntityMixin, table=True):

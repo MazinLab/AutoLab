@@ -189,7 +189,11 @@ export type TemplateFieldType =
   | "entity"
   | "select"
   // Repeatable key / value rows submitted as one map (analysis results).
-  | "results";
+  | "results"
+  // A fab step's parameter map, prompted from the picked recipe's param_defs.
+  | "params"
+  // A recipe's parameter list: key plus optional default.
+  | "param_defs";
 
 export interface TemplateField {
   name: string;
@@ -590,8 +594,47 @@ export interface FabFlowStep {
   name: string;
   body: string;
   created_at: string;
+  // When the step really happened; null for steps logged before the field
+  // existed (created_at is then only when it was typed in).
+  performed_at: string | null;
+  params: Record<string, ResultValue>;
+  extra: Record<string, unknown>;
   recipe: FabFlowRef | null;
   instrument: FabFlowRef | null;
+}
+
+export interface ParamDef {
+  key: string;
+  default?: ResultValue;
+}
+
+export interface FabStepBatchStep {
+  recipe_id?: string;
+  instrument_id?: string;
+  step_index?: number;
+  performed_at?: string;
+  params?: Record<string, ResultValue>;
+  body?: string;
+  name?: string;
+}
+
+export interface FabStepBatchResult {
+  wafers: { wafer_id: string; steps: Entity[] }[];
+}
+
+/** The same steps on every wafer, one transaction; omitted step_index
+ * continues each wafer's own sequence. A retry with the same source_key
+ * returns the original steps instead of creating more. */
+export async function createFabStepBatch(
+  waferIds: string[],
+  steps: FabStepBatchStep[],
+  sourceKey: string,
+): Promise<FabStepBatchResult> {
+  const result = await apiRequest<FabStepBatchResult>("/api/fab_step/batch", {
+    ...jsonRequest({ wafer_ids: waferIds, steps, source_key: sourceKey }),
+    method: "POST",
+  });
+  return result.data;
 }
 
 /** A wafer's fab steps in process order, with recipe and machine resolved. */
@@ -844,6 +887,42 @@ export async function getResultSummaryTable(
   const result = await apiRequest<ResultSummaryTable>(
     `/api/result_summary/${encodeURIComponent(summaryId)}/table`,
   );
+  return result.data;
+}
+
+export type MatrixGroup =
+  | "fab"
+  | "wafer_measurement"
+  | "device_measurement"
+  | "analysis";
+
+export interface MatrixColumn {
+  key: string;
+  group: MatrixGroup;
+  label: string;
+}
+
+export interface MatrixCell {
+  value: ResultValue;
+  source: { id: string; accession: string };
+}
+
+export interface MatrixRow {
+  id: string;
+  accession: string;
+  name: string;
+  entity_type: "wafer" | "device";
+  wafer: ResultBrief | null;
+  values: Record<string, MatrixCell>;
+}
+
+export interface ProjectMatrix {
+  columns: MatrixColumn[];
+  rows: MatrixRow[];
+}
+
+export async function getProjectMatrix(projectId: string): Promise<ProjectMatrix> {
+  const result = await apiRequest<ProjectMatrix>(projectPath(projectId, "matrix"));
   return result.data;
 }
 

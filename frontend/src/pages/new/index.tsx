@@ -24,6 +24,8 @@ import {
   entityRefsForTarget,
   inheritedProjectRefs,
 } from "../../components/TemplateForm";
+import { paramDefsOf, valueMapOf } from "../../components/StepParams";
+import { ReadOnlyBanner, useCanWrite } from "../../shell/connection";
 
 const TEMPLATE_GROUPS = [
   { key: "projects", title: "Projects" },
@@ -57,16 +59,40 @@ function sourceFieldValues(source: Entity): Record<string, unknown> {
   return merged;
 }
 
+// Both measurement templates stamp no defaults. A run that names a project,
+// was measured in a setup, or refers to a device came from Device
+// Measurement; one that only refers to a wafer, from Wafer Measurement.
+function measurementTemplateName(source: Entity, graph: LineageGraph): string {
+  const typeOf = new Map(graph.nodes.map((node) => [node.id, node.entity_type]));
+  const isDevice =
+    (typeof source.project_id === "string" && source.project_id !== "") ||
+    graph.edges.some(
+      (edge) =>
+        edge.src_id === source.id &&
+        ((edge.relation === "measured_in" && typeOf.get(edge.dst_id) === "experiment_setup") ||
+          (edge.relation === "refers_to" && typeOf.get(edge.dst_id) === "device")),
+    );
+  return isDevice ? "Device Measurement" : "Wafer Measurement";
+}
+
 // Prefer the template whose stamped defaults all match the source record
 // (e.g. instrument category picks Experimental vs Fab Equipment); otherwise
 // any template of the right entity type.
 function templateForSource(
   templates: EntityTemplate[],
   source: Entity,
+  graph: LineageGraph,
 ): EntityTemplate | undefined {
   const candidates = templates.filter(
     (template) => template.entity_type === source.entity_type,
   );
+  if (source.entity_type === "measurement_run") {
+    const name = measurementTemplateName(source, graph);
+    const match = candidates.find((template) => template.name === name);
+    if (match) {
+      return match;
+    }
+  }
   const fields = sourceFieldValues(source);
   return (
     candidates.find((template) =>
@@ -89,9 +115,14 @@ function prefillFormValues(
   const values: Record<string, string> = {};
   const fields = sourceFieldValues(source);
   for (const field of template.fields) {
-    // Entity references are edges and results are an object column; neither
-    // fits a string map (see initialEntityRefs / initialResults).
-    if (field.type === "entity" || field.type === "results") {
+    // Entity references are edges; results, params, and param_defs are
+    // object columns. None fits a string map (see the initial* props).
+    if (
+      field.type === "entity" ||
+      field.type === "results" ||
+      field.type === "params" ||
+      field.type === "param_defs"
+    ) {
       continue;
     }
     const raw = fields[field.name];
@@ -112,6 +143,7 @@ function prefillFormValues(
 }
 
 export function NewEntityPage(): ReactElement {
+  const canWrite = useCanWrite();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const requestedTemplate = searchParams.get("template");
@@ -287,19 +319,21 @@ export function NewEntityPage(): ReactElement {
 
   // Once the source record is known, preselect its template: note-backed
   // records match on their template column, everything else on entity type.
+  // The graph is needed too: some record types are told apart by their links.
   useEffect(() => {
-    if (!templates || !prefillEntity) {
+    if (!templates || !prefillEntity || !prefillGraph) {
       return;
     }
     const byTemplateName =
       typeof prefillEntity.template === "string"
         ? templates.find((template) => template.name === prefillEntity.template)
         : undefined;
-    const match = byTemplateName ?? templateForSource(templates, prefillEntity);
+    const match =
+      byTemplateName ?? templateForSource(templates, prefillEntity, prefillGraph);
     if (match) {
       setSelectedTemplate((current) => current ?? match);
     }
-  }, [templates, prefillEntity]);
+  }, [templates, prefillEntity, prefillGraph]);
 
   function handleBatchCreated(entities: Entity[]): void {
     const first = entities[0];
@@ -419,8 +453,16 @@ export function NewEntityPage(): ReactElement {
       ? (prefillEntity.results as Record<string, ResultValue>)
       : undefined;
 
+  const hasField = (type: string): boolean =>
+    selectedTemplate?.fields.some((field) => field.type === type) ?? false;
+  const initialParams =
+    prefillEntity && hasField("params") ? valueMapOf(prefillEntity.params) : undefined;
+  const initialParamDefs =
+    prefillEntity && hasField("param_defs") ? paramDefsOf(prefillEntity) : undefined;
+
   return (
     <section className="page-panel capture-page">
+      <ReadOnlyBanner />
       <p className="eyebrow">Create</p>
       <h1>New record</h1>
       <p className="lede">
@@ -540,13 +582,21 @@ export function NewEntityPage(): ReactElement {
           ) : null}
           {/* The form stays mounted behind the success card so "Create
               another" can resume with the previous values intact. */}
-          <div hidden={createdRecords !== null}>
+          {/* A disabled fieldset locks every input and the submit button, so
+              nobody fills in a form the server will refuse. */}
+          <fieldset
+            className="form-lock"
+            disabled={!canWrite}
+            hidden={createdRecords !== null}
+          >
             <TemplateForm
               extraLinks={extraLinks}
               initialBody={initialBody}
               initialEntityRefs={initialEntityRefs}
               initialExplicitFields={initialExplicitFields}
               initialLayout={initialLayout}
+              initialParamDefs={initialParamDefs}
+              initialParams={initialParams}
               initialResults={initialResults}
               initialValues={initialValues}
               key={`${selectedTemplate.name}-${formEpoch}`}
@@ -556,7 +606,7 @@ export function NewEntityPage(): ReactElement {
               onLabelPrinted={setLabelPrinter}
               template={selectedTemplate}
             />
-          </div>
+          </fieldset>
         </div>
       ) : null}
     </section>

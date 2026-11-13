@@ -10,6 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, HTTPException, Query, Response
 
 from app.api.entities import ActorDep, SessionDep
+from labcore.matrix import project_matrix
 from labcore.projects import (
     ProjectItemNotFoundError,
     ProjectNotFoundError,
@@ -39,6 +40,14 @@ def report(
             recent_limit=recent_limit,
             events_limit=events_limit,
         )
+    except ProjectNotFoundError:
+        raise HTTPException(404, "project not found")
+
+
+@router.get("/{project_id}/matrix")
+def matrix(project_id: uuid.UUID, session: SessionDep) -> dict:
+    try:
+        return project_matrix(session, project_id)
     except ProjectNotFoundError:
         raise HTTPException(404, "project not found")
 

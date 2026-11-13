@@ -1057,6 +1057,23 @@
 
 /* ---- Messages ------------------------------------------------------------ */
 
+:is([data-theme="lcars"], [data-theme="litho"]) .readonly-banner {
+  border: 1px solid var(--line-lcars);
+  border-left: 6px solid var(--gold);
+  border-radius: var(--radius-elbow);
+  color: var(--gold);
+  background: var(--panel-2);
+}
+
+:is([data-theme="lcars"], [data-theme="litho"]) .readonly-chip {
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: #000;
+  background: var(--gold);
+  font-family: var(--mono);
+  letter-spacing: 0.16em;
+}
+
 :is([data-theme="lcars"], [data-theme="litho"]) .form-message--error {
   border: 1px solid rgb(204 102 102 / 45%);
   border-left: 4px solid var(--red);

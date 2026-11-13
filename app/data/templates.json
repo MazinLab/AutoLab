@@ -229,6 +229,11 @@
         "name": "description",
         "label": "Description",
         "type": "text"
+      },
+      {
+        "name": "param_defs",
+        "label": "Step Parameters",
+        "type": "param_defs"
       }
     ],
     "body": true
@@ -259,6 +264,16 @@
         "label": "Step Index",
         "type": "number",
         "required": true
+      },
+      {
+        "name": "performed_at",
+        "label": "Performed At",
+        "type": "datetime"
+      },
+      {
+        "name": "params",
+        "label": "Parameters",
+        "type": "params"
       }
     ],
     "body": true,
@@ -315,6 +330,11 @@
         "name": "kind",
         "label": "Measurement Kind",
         "type": "text"
+      },
+      {
+        "name": "results",
+        "label": "Results",
+        "type": "results"
       }
     ],
     "body": true,
@@ -575,6 +595,53 @@
       }
     ],
     "body": true,
+    "notify": true
+  },
+  {
+    "name": "Device Measurement",
+    "entity_type": "measurement_run",
+    "group": "testing",
+    "fields": [
+      {
+        "name": "name",
+        "label": "Title",
+        "type": "text",
+        "required": true
+      },
+      {
+        "name": "project",
+        "label": "Project",
+        "type": "entity",
+        "required": true
+      },
+      {
+        "name": "device",
+        "label": "Device or Sample",
+        "type": "entity"
+      },
+      {
+        "name": "setup",
+        "label": "Experiment Setup",
+        "type": "entity"
+      },
+      {
+        "name": "instrument",
+        "label": "Instrument",
+        "type": "entity"
+      },
+      {
+        "name": "kind",
+        "label": "Measurement Kind",
+        "type": "text"
+      },
+      {
+        "name": "results",
+        "label": "Results",
+        "type": "results"
+      }
+    ],
+    "body": true,
+    "attachments": true,
     "notify": true
   },
   {

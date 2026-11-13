@@ -4,10 +4,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from app.api.entities import ActorDep, SessionDep
 from labcore.events import list_events
+from labcore.fab import TargetNotFoundError, create_fab_steps
 from labcore.lineage import add_edge, lineage, lineage_graph, remove_edge
 from labcore.lineage_label import lineage_label
 from labcore.models.base import EntityRegistry
@@ -226,9 +228,17 @@ def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
             continue
         linked.setdefault(edge.src_id, {})[summary["entity_type"]] = summary
 
-    # step_index is the crew's ordering; creation time breaks ties so a
-    # re-run of the same index keeps a stable, meaningful position.
-    step_rows.sort(key=lambda row: (row[0].step_index, row[1].created_at))
+    # step_index is the crew's ordering; when the step really happened
+    # (else when it was recorded) breaks ties so a re-run of the same index
+    # keeps a stable, meaningful position.
+    step_rows.sort(
+        key=lambda row: (
+            row[0].step_index,
+            row[0].performed_at or row[1].created_at,
+            row[1].created_at,
+            row[1].id,
+        )
+    )
     return {
         "steps": [
             {
@@ -237,6 +247,9 @@ def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
                 "step_index": step.step_index,
                 "name": step.name,
                 "body": step.body,
+                "performed_at": step.performed_at,
+                "params": step.params,
+                "extra": step.extra,
                 "created_at": registry.created_at,
                 "recipe": linked.get(step.id, {}).get("fab_recipe"),
                 "instrument": linked.get(step.id, {}).get("instrument"),
@@ -244,6 +257,35 @@ def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
             for step, registry in step_rows
         ]
     }
+
+
+class FabStepBatchIn(BaseModel):
+    wafer_ids: list
+    steps: list
+    source_key: str | None = None
+
+
+@router.post("/fab_step/batch", status_code=201)
+def create_fab_step_batch(
+    body: FabStepBatchIn, session: SessionDep, actor: ActorDep
+) -> dict:
+    """Record the same steps on several wafers at once, all or nothing.
+
+    Lives beside fab_flow, ahead of the generic entity router, so
+    ``/fab_step/batch`` is not read as an entity id.
+    """
+    try:
+        return {
+            "wafers": create_fab_steps(
+                session, body.wafer_ids, body.steps, actor_id=actor, source_key=body.source_key
+            )
+        }
+    except TargetNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except IntegrityError as exc:
+        raise HTTPException(409, f"conflicts with a database constraint: {exc.orig}")
 
 
 @router.get("/entities/{entity_id}/registry")

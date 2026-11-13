@@ -98,3 +98,41 @@ def test_fab_flow_breaks_step_index_ties_by_creation(
     steps = client.get(f"/api/entities/{wafer['id']}/fab_flow").json()["steps"]
 
     assert [step["id"] for step in steps] == [earlier["id"], later["id"]]
+
+
+def test_fab_flow_returns_params_and_breaks_index_ties_by_performed_at(
+    client: TestClient,
+) -> None:
+    wafer = client.post("/api/wafer", json={"name": "W1"}).json()
+    # Transcribed in reverse: the later-recorded step really ran first.
+    redo = client.post(
+        "/api/fab_step",
+        json={"step_index": 3, "performed_at": "2026-08-13T10:00:00Z", "params": {"time_s": 40}},
+    ).json()
+    first_try = client.post(
+        "/api/fab_step",
+        json={"step_index": 3, "performed_at": "2026-08-12T10:00:00Z", "params": {"time_s": 36}, "tool_log": "x"},
+    ).json()
+    for step in (redo, first_try):
+        _link(client, step["id"], "refers_to", wafer["id"])
+
+    steps = client.get(f"/api/entities/{wafer['id']}/fab_flow").json()["steps"]
+
+    assert [s["id"] for s in steps] == [first_try["id"], redo["id"]]
+    assert steps[0]["params"] == {"time_s": 36}
+    assert steps[0]["extra"] == {"tool_log": "x"}
+    assert steps[0]["performed_at"].startswith("2026-08-12T10:00:00")
+
+
+def test_fab_flow_breaks_full_ties_by_creation(client: TestClient) -> None:
+    wafer = client.post("/api/wafer", json={"name": "W1"}).json()
+    same = {"step_index": 2, "performed_at": "2026-08-12T10:00:00Z"}
+    earlier = client.post("/api/fab_step", json=same).json()
+    later = client.post("/api/fab_step", json=same).json()
+    # Linked in reverse so edge retrieval order disagrees with creation order.
+    for step in (later, earlier):
+        _link(client, step["id"], "refers_to", wafer["id"])
+
+    steps = client.get(f"/api/entities/{wafer['id']}/fab_flow").json()["steps"]
+
+    assert [s["id"] for s in steps] == [earlier["id"], later["id"]]

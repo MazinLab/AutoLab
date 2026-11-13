@@ -63,6 +63,7 @@ export const PROJECT_MEMBER_TYPES = new Set<EntityType>([
   "device",
   "experiment_setup",
   "analysis_run",
+  "measurement_run",
   "software",
   "note",
 ]);

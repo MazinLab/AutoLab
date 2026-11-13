@@ -10,6 +10,7 @@ const apiMocks = vi.hoisted(() => ({
   createEdge: vi.fn(),
   createEntity: vi.fn(),
   getLineageGraph: vi.fn(),
+  getWhoami: vi.fn(),
   listEntities: vi.fn(),
   resolveAccession: vi.fn(),
 }));
@@ -96,6 +97,9 @@ async function submitAccession(
 beforeEach(() => {
   apiMocks.createEdge.mockReset().mockResolvedValue({ id: "edge-1" });
   apiMocks.createEntity.mockReset();
+  apiMocks.getWhoami
+    .mockReset()
+    .mockResolvedValue({ login: "ben", person: null, mapped: true, can_write: true });
   // The instrument is linked (PERFORMED_ON) to the open and closed cooldowns
   // only; otherCooldown belongs to a different instrument and is absent here.
   apiMocks.getLineageGraph

@@ -20,14 +20,14 @@ describe("ResultsFieldEditor", () => {
     await userEvent.type(screen.getByLabelText("New result key"), "t_mk");
     await userEvent.type(screen.getByLabelText("New result value"), "100");
     await userEvent.click(screen.getByRole("button", { name: "Add result" }));
-    expect(onChange).toHaveBeenLastCalledWith({ q_i: 1.5e6, t_mk: 100 });
+    expect(onChange).toHaveBeenLastCalledWith({ q_i: 1.5e6, t_mk: 100 }, true);
     const value = screen.getByLabelText("Value for q_i") as HTMLInputElement;
     await userEvent.clear(value);
     await userEvent.type(value, "2");
     expect(value.value).toBe("2");
-    expect(onChange).toHaveBeenLastCalledWith({ q_i: 2, t_mk: 100 });
+    expect(onChange).toHaveBeenLastCalledWith({ q_i: 2, t_mk: 100 }, true);
     await userEvent.click(screen.getByRole("button", { name: "Remove q_i" }));
-    expect(onChange).toHaveBeenLastCalledWith({ t_mk: 100 });
+    expect(onChange).toHaveBeenLastCalledWith({ t_mk: 100 }, true);
   });
 
   it("rejects a bad key and a duplicate key", async () => {
@@ -43,5 +43,16 @@ describe("ResultsFieldEditor", () => {
     await userEvent.click(screen.getByRole("button", { name: "Add result" }));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText(/already/)).toBeTruthy();
+  });
+
+  it("reports a renamed duplicate key as invalid instead of quietly dropping it", async () => {
+    const onChange = vi.fn();
+    render(<ResultsFieldEditor value={{ q_i: 1, t_mk: 100 }} onChange={onChange} />);
+    const key = screen.getByLabelText("Key for t_mk");
+    await userEvent.clear(key);
+    await userEvent.type(key, "q_i");
+    // Both duplicates drop out of the map; the flag says it is not saveable.
+    expect(onChange).toHaveBeenLastCalledWith({}, false);
+    expect(screen.getAllByText(/already listed/)).toHaveLength(2);
   });
 });

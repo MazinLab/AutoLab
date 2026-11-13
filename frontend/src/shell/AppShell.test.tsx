@@ -67,6 +67,16 @@ describe("AppShell API status line", () => {
     });
     renderShell();
     expect(await screen.findByText("Connected — read only")).toBeDefined();
+    // The sidebar line is hidden on phones; the header chip is not.
+    const chip = screen.getByText("Read only");
+    expect(chip.closest(".mobile-header")).not.toBeNull();
+  });
+
+  it("shows no read only chip when offline: queued writes still work", async () => {
+    vi.mocked(getWhoami).mockRejectedValue(new Error("offline"));
+    renderShell();
+    await screen.findByText("Offline — writes will queue");
+    expect(screen.queryByText("Read only")).toBeNull();
   });
 
   it("shows offline when the API is unreachable", async () => {

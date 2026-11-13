@@ -182,3 +182,77 @@ def test_setup_layout_revision_adds_and_drops_json_columns(tmp_path: Path) -> No
     assert "default_layout" not in instrument_columns
     engine.dispose()
     command.upgrade(config, "head")
+
+
+def test_fab_params_revision_fills_populated_rows_and_downgrades(tmp_path: Path) -> None:
+    """Production upgrades a populated database at container start: old
+    steps, recipes, and runs must come through with empty maps and no date."""
+    import json
+
+    import sqlalchemy as sa
+
+    url = f"sqlite:///{tmp_path / 'fab_params.db'}"
+    repo_root = Path(__file__).resolve().parents[1]
+    config = Config(str(repo_root / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    config.attributes["sqlalchemy_url"] = url
+    command.upgrade(config, "a9c4e7f1b352")
+
+    engine = create_engine(url)
+    rows = {"fab_step": "1" * 32, "fab_recipe": "2" * 32, "measurement_run": "3" * 32}
+    with engine.begin() as conn:
+        for i, (table, row_id) in enumerate(rows.items()):
+            conn.execute(
+                sa.text(
+                    "INSERT INTO entity_registry "
+                    "(id, entity_type, accession, version, created_at, updated_at)"
+                    " VALUES (:id, :type, :acc, 0, :at, :at)"
+                ),
+                {"id": row_id, "type": table, "acc": f"X-2026-000{i}", "at": "2026-01-01 00:00:00"},
+            )
+        conn.execute(
+            sa.text(
+                "INSERT INTO fab_step (id, name, description, extra, step_index, recipe, body)"
+                " VALUES (:id, 'S', '', '{}', 1, '', '')"
+            ),
+            {"id": rows["fab_step"]},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO fab_recipe (id, name, description, extra, body)"
+                " VALUES (:id, 'R', '', '{}', '')"
+            ),
+            {"id": rows["fab_recipe"]},
+        )
+        conn.execute(
+            sa.text(
+                "INSERT INTO measurement_run (id, name, description, extra, kind, body)"
+                " VALUES (:id, 'M', '', '{}', '', '')"
+            ),
+            {"id": rows["measurement_run"]},
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = create_engine(url)
+    with engine.connect() as conn:
+        performed_at, params = conn.execute(sa.text("SELECT performed_at, params FROM fab_step")).one()
+        assert performed_at is None and json.loads(params) == {}
+        assert json.loads(conn.execute(sa.text("SELECT param_defs FROM fab_recipe")).scalar()) == []
+        results, project_id = conn.execute(
+            sa.text("SELECT results, project_id FROM measurement_run")
+        ).one()
+        assert json.loads(results) == {} and project_id is None
+    indexes = {i["name"] for i in inspect(engine).get_indexes("measurement_run")}
+    assert "ix_measurement_run_project_id" in indexes
+    engine.dispose()
+
+    command.downgrade(config, "a9c4e7f1b352")
+    engine = create_engine(url)
+    inspector = inspect(engine)
+    assert not {"performed_at", "params"} & {c["name"] for c in inspector.get_columns("fab_step")}
+    assert not {"results", "project_id"} & {c["name"] for c in inspector.get_columns("measurement_run")}
+    with engine.connect() as conn:
+        assert conn.execute(sa.text("SELECT name FROM measurement_run")).scalar() == "M"
+    engine.dispose()
+    command.upgrade(config, "head")

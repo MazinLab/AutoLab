@@ -58,6 +58,9 @@ const steps: FabFlowStep[] = [
     name: "",
     body: "",
     created_at: "2026-08-02T18:00:00Z",
+    performed_at: "2026-07-28T18:00:00Z",
+    params: { time_s: 60, power_W: 200 },
+    extra: { chamber_note: "fresh target" },
     recipe: {
       id: "01900000-0000-7000-8000-000000000201",
       entity_type: "fab_recipe",
@@ -78,6 +81,9 @@ const steps: FabFlowStep[] = [
     name: "",
     body: "Ran 36 s instead of 30 s",
     created_at: "2026-08-03T18:00:00Z",
+    performed_at: null,
+    params: {},
+    extra: {},
     recipe: {
       id: "01900000-0000-7000-8000-000000000202",
       entity_type: "fab_recipe",
@@ -147,6 +153,26 @@ describe("wafer fab flow", () => {
     expect(
       within(items[0]).getByRole("link", { name: "Recipe" }),
     ).toHaveProperty("href", expect.stringContaining(steps[0].recipe!.id));
+  });
+
+  it("tells the performed date from the logged date and shows parameters", async () => {
+    renderWafer();
+
+    const flow = await screen.findByRole("list", { name: "Fab flow" });
+    const [performed, legacy] = within(flow).getAllByRole("listitem");
+    const performedDate = new Date("2026-07-28T18:00:00Z").toLocaleDateString();
+    const loggedDate = new Date("2026-08-03T18:00:00Z").toLocaleDateString();
+    // The real process date, not the transcription date.
+    expect(performed.textContent).toContain(performedDate);
+    expect(performed.textContent).not.toContain(
+      new Date(steps[0].created_at).toLocaleDateString(),
+    );
+    expect(performed.textContent).not.toContain("logged");
+    // A step without performed_at says its date is only when it was logged.
+    expect(legacy.textContent).toContain(`logged ${loggedDate}`);
+    expect(performed.textContent).toContain("time_s 60");
+    expect(performed.textContent).toContain("power_W 200");
+    expect(performed.textContent).toContain("chamber_note fresh target");
   });
 
   it("keeps flow steps out of Related records", async () => {

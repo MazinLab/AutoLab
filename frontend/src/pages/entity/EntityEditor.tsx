@@ -8,6 +8,7 @@ import {
   type EntityPatch,
   type SearchResult,
 } from "../../api/client";
+import { toDatetimeLocal } from "../../components/datetime";
 import { MarkdownEditor } from "../../components/MarkdownEditor";
 import {
   DropdownEntityPicker,
@@ -111,20 +112,7 @@ function fieldKind(
   return null;
 }
 
-function toDatetimeLocal(value: unknown): string {
-  if (typeof value !== "string" || !value) {
-    return "";
-  }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return "";
-  }
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return (
-    `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-` +
-    `${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
-  );
-}
+export { toDatetimeLocal };
 
 function initialValue(entity: Entity, field: EditableField): string {
   const value = entity[field.name];

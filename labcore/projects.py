@@ -11,7 +11,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from sqlmodel import Session, select
+from sqlmodel import Session, or_, select
 
 from labcore.events import record_event
 from labcore.models.base import EntityRegistry, utcnow
@@ -33,7 +33,8 @@ class ProjectItemNotFoundError(LookupError):
 # Report work blocks, in display order. Direct blocks filter on the
 # member table's project_id; indirect blocks follow a refers_to edge to a
 # wafer in the project (fab steps, fab notes, and wafer measurements point
-# at their wafer).
+# at their wafer), plus the type's own project_id where it has one (a
+# device measurement names its project directly).
 DIRECT_WORK: tuple[tuple[str, str, str | None], ...] = (
     # (report key, entity type, note template or None)
     ("wafer", "wafer", None),
@@ -336,25 +337,28 @@ def _direct_member_ids(
 def _indirect_member_ids(
     session: Session, project_id: uuid.UUID, entity_type: str, template: str | None
 ) -> list[uuid.UUID]:
+    """Member ids newest first; IN subqueries keep a record that is both a
+    direct member and a wafer referrer (or refers to two wafers) to one row."""
     wafers = select(Wafer.id).where(Wafer.project_id == project_id)
-    # Postgres requires DISTINCT's ORDER BY columns in the select list
-    # (SQLite does not), so created_at rides along and is dropped below.
+    referrers = select(ProvenanceEdge.src_id).where(
+        ProvenanceEdge.relation == RelationType.REFERS_TO,
+        ProvenanceEdge.dst_id.in_(wafers),  # type: ignore[attr-defined]
+    )
+    membership = EntityRegistry.id.in_(referrers)  # type: ignore[attr-defined]
+    cls = PROJECT_MEMBER_TYPES.get(entity_type)
+    if cls is not None:
+        members = select(cls.id).where(cls.project_id == project_id)
+        membership = or_(membership, EntityRegistry.id.in_(members))  # type: ignore[attr-defined]
     stmt = (
-        select(EntityRegistry.id, EntityRegistry.created_at)
-        .join(ProvenanceEdge, ProvenanceEdge.src_id == EntityRegistry.id)  # type: ignore[arg-type]
-        .where(
-            EntityRegistry.entity_type == entity_type,
-            ProvenanceEdge.relation == RelationType.REFERS_TO,
-            ProvenanceEdge.dst_id.in_(wafers),  # type: ignore[attr-defined]
-        )
+        select(EntityRegistry.id)
+        .where(EntityRegistry.entity_type == entity_type, membership)
         .order_by(EntityRegistry.created_at.desc(), EntityRegistry.id.desc())  # type: ignore[attr-defined]
-        .distinct()
     )
     if template is not None:
         stmt = stmt.join(Note, Note.id == EntityRegistry.id).where(  # type: ignore[arg-type]
             Note.template == template
         )
-    return [row[0] for row in session.exec(stmt).all()]
+    return list(session.exec(stmt).all())
 
 
 def project_report(

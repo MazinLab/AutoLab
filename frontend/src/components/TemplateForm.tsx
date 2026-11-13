@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import {
+  createEdge,
   createEntity,
   getEntity,
   getLineageGraph,
@@ -27,9 +28,11 @@ import {
   type EntityLink,
   type EntityTemplate,
   type EntityType,
+  type FabStepBatchStep,
   type Layout,
   type LineageEdge,
   type LineageNode,
+  type ParamDef,
   type SearchResult,
   type TemplateField,
   type ResultValue,
@@ -39,7 +42,24 @@ import { AccessionScanner } from "../pages/scan";
 import { setColdestStageTemp } from "../pages/setup/rfLayout";
 import { StartFromPicker, type StartFromChoice } from "../pages/setup/StartFromPicker";
 import { MarkdownEditor } from "./MarkdownEditor";
+import {
+  type BatchAttempt,
+  DISCARDED_BATCH_WARNING,
+  isUncertainOutcome,
+  newBatchAttempt,
+  sendBatch,
+  UncertainBatchNotice,
+} from "./batchSubmit";
+import { datetimeLocalNow } from "./datetime";
 import { ResultsFieldEditor } from "./ResultsFieldEditor";
+import {
+  newParamKeys,
+  ParamDefsEditor,
+  paramDefsOf,
+  rememberParamKeys,
+  StepParamsEditor,
+  stepParams,
+} from "./StepParams";
 import { NotifyPicker, type NotifyTarget } from "./NotifyPicker";
 
 interface TemplateFormProps {
@@ -68,6 +88,9 @@ interface TemplateFormProps {
   initialLayout?: { layout: Layout; sourceAccession: string } | null;
   // Clone prefill for "results" fields (objects cannot ride in initialValues).
   initialResults?: Record<string, ResultValue>;
+  // Clone/supersede prefill for a fab step's params and a recipe's param_defs.
+  initialParams?: Record<string, ResultValue>;
+  initialParamDefs?: ParamDef[];
 }
 
 interface EntityFieldFilter {
@@ -113,6 +136,9 @@ interface EntityFieldRule {
   // (small reference lists such as projects); "search" (default) is the
   // recents + type-ahead + scan picker.
   picker?: "search" | "dropdown";
+  // The field can hold several records (wafers processed together); the
+  // extra picks submit through a batch endpoint.
+  multiple?: boolean;
 }
 
 const EXPERIMENTAL_EQUIPMENT: EntityFieldFilter = {
@@ -167,6 +193,22 @@ const ENTITY_FIELD_RULES: Record<string, EntityFieldRule> = {
   "Fab Recipe:project": PROJECT_RULE,
   "Substrate Batch:project": PROJECT_RULE,
   "Analysis Software:project": PROJECT_RULE,
+  "Device Measurement:project": PROJECT_RULE,
+  "Device Measurement:device": {
+    targetEntityTypes: ["device", "wafer"],
+    outboundRelation: "refers_to",
+    autofill: INHERIT_PROJECT,
+  },
+  "Device Measurement:setup": {
+    targetEntityTypes: ["experiment_setup"],
+    outboundRelation: "measured_in",
+    autofill: INHERIT_PROJECT,
+  },
+  "Device Measurement:instrument": {
+    targetEntityTypes: ["instrument"],
+    outboundRelation: "performed_on",
+    where: EXPERIMENTAL_EQUIPMENT,
+  },
   "Experiment Setup:instrument": {
     targetEntityTypes: ["instrument"],
     outboundRelation: "performed_on",
@@ -224,6 +266,7 @@ const ENTITY_FIELD_RULES: Record<string, EntityFieldRule> = {
     targetEntityTypes: ["wafer"],
     outboundRelation: "refers_to",
     nextStepIndex: true,
+    multiple: true,
   },
   "Fab Step:recipe": {
     targetEntityTypes: ["fab_recipe"],
@@ -867,6 +910,7 @@ function convertFieldValue(field: TemplateField, value: string): unknown {
   return value;
 }
 
+
 function noteName(body: string, templateName: string): string {
   return body.trim().split(/\r?\n/, 1)[0]?.trim() || templateName;
 }
@@ -894,6 +938,8 @@ export function TemplateForm({
   initialExplicitFields,
   initialLayout = null,
   initialResults,
+  initialParams,
+  initialParamDefs,
 }: TemplateFormProps): ReactElement {
   const [startFrom, setStartFrom] = useState<StartFromChoice | null>(null);
   const [values, setValues] = useState<Record<string, string>>(() => {
@@ -901,6 +947,15 @@ export function TemplateForm({
     for (const field of template.fields) {
       if (field.type === "select" && field.default && !(field.name in seeded)) {
         seeded[field.name] = field.default;
+      }
+      // A log record happened now unless the user says otherwise (a fab
+      // step transcribed from a paper logbook gets its real date typed in).
+      if (
+        field.type === "datetime" &&
+        LOG_ENTITY_TYPES.has(template.entity_type) &&
+        !(field.name in seeded)
+      ) {
+        seeded[field.name] = datetimeLocalNow();
       }
     }
     return seeded;
@@ -916,9 +971,45 @@ export function TemplateForm({
     }
     return seeded;
   });
+  // The results editors own their rows once seeded; bumping this reseeds
+  // them (a fresh log entry starts with no results).
+  const [resultsEpoch, setResultsEpoch] = useState(0);
+  // Step parameters: text typed against the recipe's param_defs (keyed by
+  // parameter), ad hoc parameters, and whether to add the ad hoc keys to
+  // the recipe after the step is saved.
+  // Prefilled params start as typed values; which of them are ad hoc is
+  // only known once the prefilled recipe's param_defs are (see below).
+  const [paramTyped, setParamTyped] = useState<Record<string, string>>(() =>
+    Object.fromEntries(Object.entries(initialParams ?? {}).map(([key, value]) => [key, String(value)])),
+  );
+  const [paramAdhoc, setParamAdhoc] = useState<Record<string, ResultValue>>({});
+  const [paramEpoch, setParamEpoch] = useState(0);
+  const [rememberParams, setRememberParams] = useState(true);
+  const [paramWarning, setParamWarning] = useState<string | null>(null);
+  const [paramDefsValue, setParamDefsValue] = useState<ParamDef[]>(initialParamDefs ?? []);
+  // Field names whose key/value editor holds a row that would not be saved
+  // (bad or duplicate key, empty value); submitting is blocked until fixed.
+  const [invalidFields, setInvalidFields] = useState<Set<string>>(new Set());
+  function markValid(fieldName: string, valid: boolean): void {
+    setInvalidFields((current) => {
+      if (valid !== current.has(fieldName)) {
+        return current;
+      }
+      const next = new Set(current);
+      if (valid) {
+        next.delete(fieldName);
+      } else {
+        next.add(fieldName);
+      }
+      return next;
+    });
+  }
   const [selectedEntities, setSelectedEntities] = useState<
     Record<string, SearchResult | null>
   >(() => initialEntityRefs ?? {});
+  // Further picks for "multiple" fields, beyond the one in selectedEntities.
+  const [extraPicks, setExtraPicks] = useState<Record<string, SearchResult[]>>({});
+  const [addingExtra, setAddingExtra] = useState<string | null>(null);
   // Fields the user chose deliberately; reference prefill never overrides
   // them (a wafer pick must not silently move a chosen project).
   const [explicitFields, setExplicitFields] = useState<Set<string>>(
@@ -1081,7 +1172,9 @@ export function TemplateForm({
   const [attachments, setAttachments] = useState<File[]>([]);
   const [isDragActive, setIsDragActive] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [uploadTarget, setUploadTarget] = useState<Entity | null>(null);
+  // Records created whose attachments failed: a retry uploads to these
+  // instead of creating the records again.
+  const [uploadTargets, setUploadTargets] = useState<Entity[] | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [queuedOffline, setQueuedOffline] = useState(false);
   const [labelError, setLabelError] = useState<string | null>(null);
@@ -1093,6 +1186,9 @@ export function TemplateForm({
   // offline outbox) dedupes on source_key instead of creating a duplicate.
   // Cleared only once the server confirms every copy.
   const sourceKeysRef = useRef<string[]>([]);
+  // A batch whose outcome is unknown (network failure): the form freezes
+  // and Retry resends this exact request with its source_key.
+  const [uncertainBatch, setUncertainBatch] = useState<BatchAttempt | null>(null);
 
   function claimSourceKeys(count: number): string[] {
     const keys = sourceKeysRef.current;
@@ -1128,6 +1224,12 @@ export function TemplateForm({
   function resetForNextLogEntry(): void {
     setBody("");
     setResultsValues({});
+    setResultsEpoch((epoch) => epoch + 1);
+    for (const field of template.fields) {
+      if (field.type === "results") {
+        markValid(field.name, true);
+      }
+    }
     setValues((current) => {
       const next = { ...current };
       delete next.name;
@@ -1141,6 +1243,114 @@ export function TemplateForm({
         stepIndexSuggestionRef.current = values.step_index ?? null;
         suggestNextStepIndex(picked.id);
       }
+    }
+  }
+
+  // The recipe whose param_defs prompt the params field.
+  const recipeField = template.fields.find(
+    (field) =>
+      field.type === "entity" &&
+      entityFieldRule(template, field).targetEntityTypes.includes("fab_recipe"),
+  );
+  const recipe = recipeField ? (selectedEntities[recipeField.name] ?? null) : null;
+  const recipeDefs = paramDefsOf(recipe);
+  const addedParamKeys = newParamKeys(recipeDefs, paramAdhoc);
+  // Read after an await: the user may have picked another recipe meanwhile.
+  const recipeIdRef = useRef<string | null>(null);
+  recipeIdRef.current = recipe?.id ?? null;
+
+  // A prefilled recipe (clone, supersede) arrives as a bare reference with
+  // no param_defs; load it so its parameter inputs appear, then split the
+  // prefilled params into recipe parameters and ad hoc ones.
+  useEffect(() => {
+    const seedAdhoc = (defs: ParamDef[]): void => {
+      if (!initialParams) {
+        return;
+      }
+      setParamAdhoc(
+        Object.fromEntries(
+          Object.entries(initialParams).filter(([key]) => !defs.some((def) => def.key === key)),
+        ),
+      );
+      setParamEpoch((epoch) => epoch + 1);
+    };
+    const prefilled = recipeField ? initialEntityRefs?.[recipeField.name] : undefined;
+    if (!recipeField || !prefilled) {
+      seedAdhoc([]);
+      return;
+    }
+    let cancelled = false;
+    getEntity("fab_recipe", prefilled.id)
+      .then(({ data }) => {
+        if (!cancelled) {
+          setSelectedEntities((current) =>
+            current[recipeField.name]?.id === data.id
+              ? { ...current, [recipeField.name]: data }
+              : current,
+          );
+          seedAdhoc(paramDefsOf(data));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          seedAdhoc([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Mount only: this resolves the prefill, later picks carry full records.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Several wafers processed together: one step per wafer through the batch
+  // endpoint, which assigns each wafer's next step index itself.
+  // Not when the form carries its own links (a supersedes edge): those ride
+  // on the single record create only.
+  const multipleField = extraLinks?.length
+    ? undefined
+    : template.fields.find(
+        (field) => field.type === "entity" && entityFieldRule(template, field).multiple,
+      );
+  const primaryPick = multipleField ? selectedEntities[multipleField.name] : null;
+  const batchTargets = multipleField && primaryPick
+    ? [primaryPick, ...(extraPicks[multipleField.name] ?? [])]
+    : [];
+  const isBatch = batchTargets.length > 1;
+
+  // Never fails the step: the recipe update is a convenience on top.
+  async function rememberRecipeParams(
+    recipeId: string,
+    keys: string[],
+    values: Record<string, ResultValue>,
+  ): Promise<void> {
+    try {
+      const updated = await rememberParamKeys(recipeId, keys);
+      if (recipeIdRef.current !== recipeId) {
+        // Another recipe is picked now; these keys stay ad hoc for it.
+        return;
+      }
+      if (recipeField) {
+        setSelectedEntities((current) => ({ ...current, [recipeField.name]: updated }));
+      }
+      // The keys are recipe parameters now; their values move with them.
+      setParamTyped((current) => ({
+        ...current,
+        ...Object.fromEntries(keys.map((key) => [key, String(values[key])])),
+      }));
+      setParamAdhoc((current) =>
+        Object.fromEntries(Object.entries(current).filter(([key]) => !keys.includes(key))),
+      );
+      setParamEpoch((epoch) => epoch + 1);
+      const paramsField = template.fields.find((field) => field.type === "params");
+      if (paramsField) {
+        markValid(paramsField.name, true);
+      }
+    } catch {
+      setParamWarning(
+        "The step was saved, but its new parameters could not be added to " +
+          "the recipe. Add them on the recipe page.",
+      );
     }
   }
 
@@ -1187,11 +1397,30 @@ export function TemplateForm({
         continue;
       }
 
+      if (invalidFields.has(field.name)) {
+        throw new Error(`${field.label}: fix or remove the flagged rows first.`);
+      }
       if (field.type === "results") {
         const map = resultsValues[field.name] ?? {};
         if (Object.keys(map).length > 0) {
           fields[field.name] = map;
         }
+        continue;
+      }
+      if (field.type === "params") {
+        const params = stepParams(recipeDefs, paramTyped, paramAdhoc);
+        if (Object.keys(params).length > 0) {
+          fields[field.name] = params;
+        }
+        continue;
+      }
+      if (field.type === "param_defs") {
+        if (paramDefsValue.length > 0) {
+          fields[field.name] = paramDefsValue;
+        }
+        continue;
+      }
+      if (isBatch && field.name === "step_index") {
         continue;
       }
       const value = values[field.name]?.trim() ?? "";
@@ -1237,11 +1466,16 @@ export function TemplateForm({
     setAttachments((current) => current.filter((_, i) => i !== index));
   }
 
-  async function uploadAttachments(entity: Entity): Promise<File[]> {
+  // Each file is stored once and annotates every target record.
+  async function uploadAttachments(targets: Entity[]): Promise<File[]> {
+    const [first, ...rest] = targets;
     const failed: File[] = [];
     for (const file of attachments) {
       try {
-        await uploadArtifact(file, { linkEntityId: entity.id });
+        const artifact = await uploadArtifact(file, { linkEntityId: first.id });
+        for (const target of rest) {
+          await createEdge({ src_id: artifact.id, relation: "annotates", dst_id: target.id });
+        }
       } catch {
         failed.push(file);
       }
@@ -1285,44 +1519,76 @@ export function TemplateForm({
     );
   }
 
+  function buildBatchStep(): FabStepBatchStep {
+    const { fields } = buildSubmission();
+    const step: FabStepBatchStep = template.body ? { ...fields, body } : { ...fields };
+    for (const field of template.fields) {
+      const picked = field.type === "entity" ? selectedEntities[field.name] : null;
+      if (picked?.entity_type === "fab_recipe") {
+        step.recipe_id = picked.id;
+      } else if (picked?.entity_type === "instrument") {
+        step.instrument_id = picked.id;
+      }
+    }
+    return step;
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setSubmitError(null);
     setLabelError(null);
     setNotifyWarning(null);
+    setParamWarning(null);
 
     const createdRecords: Entity[] = [];
     let payloads: EntityInput[] = [];
+    let attempt: BatchAttempt | null = null;
     try {
       setIsSubmitting(true);
-      if (uploadTarget) {
-        createdRecords.push(uploadTarget);
+      if (uploadTargets) {
+        createdRecords.push(...uploadTargets);
       } else {
-        const sourceKeys = claimSourceKeys(copyCount);
-        payloads = buildPayloads().map((payload, index) => ({
-          ...payload,
-          source_key: sourceKeys[index],
-        }));
-        for (const payload of payloads) {
-          createdRecords.push(
-            await createEntity(template.entity_type, payload),
-          );
+        if (isBatch) {
+          attempt =
+            uncertainBatch ??
+            newBatchAttempt(
+              batchTargets.map((target) => target.id),
+              [buildBatchStep()],
+            );
+          const result = await sendBatch(attempt);
+          setUncertainBatch(null);
+          createdRecords.push(...result.wafers.flatMap((wafer) => wafer.steps));
+        } else {
+          const sourceKeys = claimSourceKeys(copyCount);
+          payloads = buildPayloads().map((payload, index) => ({
+            ...payload,
+            source_key: sourceKeys[index],
+          }));
+          for (const payload of payloads) {
+            createdRecords.push(
+              await createEntity(template.entity_type, payload),
+            );
+          }
+          // Every copy is confirmed committed; the next submission is a new
+          // logical record and gets fresh keys.
+          sourceKeysRef.current = [];
         }
-        // Every copy is confirmed committed; the next submission is a new
-        // logical record and gets fresh keys.
-        sourceKeysRef.current = [];
+        if (recipe && rememberParams && addedParamKeys.length > 0) {
+          void rememberRecipeParams(recipe.id, addedParamKeys, paramAdhoc);
+        }
       }
 
       const first = createdRecords[0];
-      // Attachments only apply to single-record submissions; the dropzone is
-      // replaced by a note when Copies > 1.
-      if (createdRecords.length === 1) {
-        const failedUploads = await uploadAttachments(first);
+      // Attachments apply to a single record or to the steps of one batch;
+      // the dropzone is replaced by a note when Copies > 1.
+      if (createdRecords.length === 1 || isBatch) {
+        const failedUploads = await uploadAttachments(createdRecords);
         if (failedUploads.length > 0) {
           setAttachments(failedUploads);
-          setUploadTarget(first);
+          setUploadTargets(createdRecords);
           setSubmitError(
-            `${first.accession} was created, but ` +
+            `${createdRecords.length === 1 ? first.accession : `${createdRecords.length} records`} ` +
+              `${createdRecords.length === 1 ? "was" : "were"} created, but ` +
               `${failedUploads.length} attachment${failedUploads.length === 1 ? "" : "s"} ` +
               "failed to upload. Retry without creating another record.",
           );
@@ -1330,7 +1596,7 @@ export function TemplateForm({
         }
         setAttachments([]);
       }
-      setUploadTarget(null);
+      setUploadTargets(null);
       setQueuedOffline(false);
       if (LOG_ENTITY_TYPES.has(template.entity_type)) {
         resetForNextLogEntry();
@@ -1368,7 +1634,10 @@ export function TemplateForm({
         }
       }
     } catch (error: unknown) {
-      if (!uploadTarget && isNetworkFailure(error)) {
+      if (attempt && isUncertainOutcome(error)) {
+        // Never queued offline: the outbox replays single creates only.
+        setUncertainBatch(attempt);
+      } else if (!uploadTargets && isNetworkFailure(error)) {
         // Offline in the cleanroom: queue the records that were not created
         // so the typed data survives; they sync on reconnect. Attachments
         // cannot be queued. The queued payloads keep their source_key, so a
@@ -1422,7 +1691,25 @@ export function TemplateForm({
     }
   }
 
-  const isLocked = isSubmitting || uploadTarget !== null;
+  const isLocked = isSubmitting || uploadTargets !== null || uncertainBatch !== null;
+
+  function submitLabel(): string {
+    if (isSubmitting) {
+      return uploadTargets ? "Retrying uploads…" : "Creating…";
+    }
+    if (uploadTargets) {
+      return "Retry attachments";
+    }
+    if (uncertainBatch) {
+      return "Retry";
+    }
+    if (isBatch) {
+      return `Create ${batchTargets.length} steps`;
+    }
+    return copyCount > 1
+      ? `Create ${copyCount} records`
+      : `Create ${template.name.toLowerCase()}`;
+  }
 
   return (
     <form
@@ -1525,6 +1812,66 @@ export function TemplateForm({
                 targetEntityTypes={rule.targetEntityTypes}
                 where={rule.where}
               />
+              {multipleField?.name === field.name && selectedEntities[field.name] ? (
+                <div className="template-field template-field--wide multi-picks">
+                  {(extraPicks[field.name] ?? []).length > 0 ? (
+                    <ul className="multi-pick-list" aria-label={`More ${field.label.toLowerCase()}s`}>
+                      {(extraPicks[field.name] ?? []).map((extra) => (
+                        <li key={extra.id}>
+                          <span>{optionLabel(extra)}</span>
+                          <button
+                            aria-label={`Remove ${optionLabel(extra)}`}
+                            className="text-button"
+                            disabled={isLocked}
+                            onClick={() =>
+                              setExtraPicks((current) => ({
+                                ...current,
+                                [field.name]: (current[field.name] ?? []).filter(
+                                  (other) => other.id !== extra.id,
+                                ),
+                              }))
+                            }
+                            type="button"
+                          >
+                            Remove
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {addingExtra === field.name ? (
+                    <RecentEntityPicker
+                      disabled={isLocked}
+                      field={{ ...field, label: `Another ${field.label.toLowerCase()}`, required: false }}
+                      onPick={(entity) => {
+                        if (!entity) {
+                          return;
+                        }
+                        setExtraPicks((current) => {
+                          const picks = current[field.name] ?? [];
+                          return entity.id === selectedEntities[field.name]?.id ||
+                            picks.some((other) => other.id === entity.id)
+                            ? current
+                            : { ...current, [field.name]: [...picks, entity] };
+                        });
+                        setAddingExtra(null);
+                      }}
+                      scannable={rule.scan !== false}
+                      targetEntityTypes={rule.targetEntityTypes}
+                      where={rule.where}
+                    />
+                  ) : (
+                    <button
+                      className="text-button"
+                      disabled={isLocked}
+                      onClick={() => setAddingExtra(field.name)}
+                      type="button"
+                    >
+                      + Another {field.label.toLowerCase()} processed together
+                    </button>
+                  )}
+                </div>
+              ) : null}
               {startFromPicker}
               </Fragment>
             );
@@ -1535,11 +1882,68 @@ export function TemplateForm({
                 <span className="attachment-label">{field.label}</span>
                 <ResultsFieldEditor
                   disabled={isLocked}
-                  onChange={(next) =>
-                    setResultsValues((current) => ({ ...current, [field.name]: next }))
-                  }
+                  key={resultsEpoch}
+                  onChange={(next, valid) => {
+                    setResultsValues((current) => ({ ...current, [field.name]: next }));
+                    markValid(field.name, valid);
+                  }}
                   value={resultsValues[field.name] ?? {}}
                 />
+              </div>
+            );
+          }
+          if (field.type === "params") {
+            return (
+              <StepParamsEditor
+                adhoc={paramAdhoc}
+                adhocEpoch={paramEpoch}
+                defs={recipeDefs}
+                disabled={isLocked}
+                hasRecipe={recipe !== null}
+                key={field.name}
+                label={field.label}
+                onAdhocChange={(next, valid) => {
+                  setParamAdhoc(next);
+                  markValid(field.name, valid);
+                }}
+                onTypedChange={(key, text) =>
+                  setParamTyped((current) => ({ ...current, [key]: text }))
+                }
+                remember={
+                  recipe && addedParamKeys.length > 0
+                    ? { checked: rememberParams, onChange: setRememberParams }
+                    : null
+                }
+                typed={paramTyped}
+              />
+            );
+          }
+          if (field.type === "param_defs") {
+            return (
+              <div className="template-field template-field--wide" key={field.name}>
+                <span className="attachment-label">{field.label}</span>
+                <p className="field-hint">
+                  Parameters a step run with this recipe records, units in the
+                  name (time_s); the default prefills the step form.
+                </p>
+                <ParamDefsEditor
+                  disabled={isLocked}
+                  onChange={(next, valid) => {
+                    setParamDefsValue(next);
+                    markValid(field.name, valid);
+                  }}
+                  value={paramDefsValue}
+                />
+              </div>
+            );
+          }
+          if (isBatch && field.name === "step_index") {
+            return (
+              <div className="template-field" key={field.name}>
+                <span className="attachment-label">{field.label}</span>
+                <p className="field-hint">
+                  Each wafer continues its own step numbering.
+                </p>
               </div>
             );
           }
@@ -1708,6 +2112,20 @@ export function TemplateForm({
           {notifyWarning}
         </p>
       ) : null}
+      {paramWarning ? (
+        <p aria-live="polite" className="form-message form-message--error">
+          {paramWarning}
+        </p>
+      ) : null}
+      {uncertainBatch ? (
+        <UncertainBatchNotice
+          disabled={isSubmitting}
+          onDiscard={() => {
+            setUncertainBatch(null);
+            setSubmitError(DISCARDED_BATCH_WARNING);
+          }}
+        />
+      ) : null}
       {queuedOffline ? (
         <p aria-live="polite" className="form-message form-message--success">
           You appear to be offline — the record is queued and will sync
@@ -1746,15 +2164,7 @@ export function TemplateForm({
           disabled={isSubmitting}
           type="submit"
         >
-          {isSubmitting
-            ? uploadTarget
-              ? "Retrying uploads…"
-              : "Creating…"
-            : uploadTarget
-              ? "Retry attachments"
-              : copyCount > 1
-                ? `Create ${copyCount} records`
-                : `Create ${template.name.toLowerCase()}`}
+          {submitLabel()}
         </button>
       </div>
     </form>

@@ -228,3 +228,44 @@
 .project-card small {
   color: #66706a;
 }
+
+/* Project matrix: the record column stays put while values scroll. The
+   sticky cell needs an opaque background; each theme's panel token wins
+   where it exists. */
+.matrix-table {
+  min-width: 0;
+}
+
+.matrix-table th,
+.matrix-table td {
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
+.matrix-sticky {
+  position: sticky;
+  z-index: 1;
+  left: 0;
+  text-align: left;
+  background: var(--panel, var(--al-surface, #fffdf8));
+  box-shadow: 1px 0 0 color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.matrix-table thead th {
+  text-transform: none;
+}
+
+.matrix-group {
+  text-align: center;
+  border-left: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+.matrix-table tbody td small {
+  display: block;
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+.matrix-row--device td.matrix-sticky {
+  padding-left: 26px;
+}

@@ -12,11 +12,9 @@ import {
   getFabFlow,
   getLineageGraph,
   getRegistry,
-  getWhoami,
   getTemplates,
   parseAccessionUrl,
   resolveAccession,
-  uploadArtifact,
   type EdgeRelation,
   type Entity,
   type EntityTemplate,
@@ -25,17 +23,40 @@ import {
   type LineageEdge,
   type LineageGraph,
   type LineageNode,
+  type ResultValue,
+  patchEntity,
 } from "../../api/client";
+import {
+  AttachSources,
+  AttachmentList,
+  fileKey,
+  mergeFiles,
+  uploadFilesTo,
+} from "../../components/attachments";
 import { LineageGraph as LineageGraphView } from "../../components/LineageGraph";
 import { Markdown } from "../../components/Markdown";
 import { PrintLabel } from "../../components/PrintLabel";
+import {
+  mapToParamDefs,
+  paramDefsOf,
+  paramDefsToMap,
+  valueMapOf,
+} from "../../components/StepParams";
 import { SubscriptionManager } from "../../components/SubscriptionManager";
+import { formatResultValue } from "../results/resultsTable";
 import { ProjectPage } from "../project/ProjectPage";
 import { ResultSummaryPage } from "../results/ResultSummaryPage";
+import { useCanWrite } from "../../shell/connection";
 import { AnalysisResults } from "./AnalysisResults";
 import { SetupDesigner } from "../setup/SetupDesigner";
 import { EntityEditor } from "./EntityEditor";
-import { entityRoute } from "./entityRoute";
+import { entityRoute, logMeasurementLink } from "./entityRoute";
+import { ArtifactCard, ImageLightbox } from "./ArtifactCard";
+import { FabStepTable } from "./FabStepTable";
+import { ValueMapSection } from "./ValueMapSection";
+import { isLogNote, SetupLog } from "./SetupLog";
+
+export { ArtifactCard, artifactDownloadUrl, ImageLightbox } from "./ArtifactCard";
 import "./entity.css";
 
 /* "Project: <name>" for any record with a project_id; the name comes from
@@ -243,6 +264,18 @@ function stringField(value: unknown): string {
 /* The wafer's process history, in step order: what was run, from which
    recipe, on which machine. The step's own accession stays present but
    quiet — it is the QR identity, not what anyone reads the flow for. */
+/* Old steps have no performed_at; their creation date is only when someone
+   typed them in, so it is labelled as such. */
+function stepDate(step: FabFlowStep): string {
+  return step.performed_at
+    ? new Date(step.performed_at).toLocaleDateString()
+    : `logged ${new Date(step.created_at).toLocaleDateString()}`;
+}
+
+function stepValues(step: FabFlowStep): [string, ResultValue][] {
+  return Object.entries({ ...valueMapOf(step.extra), ...valueMapOf(step.params) });
+}
+
 export function FabFlowList({ steps }: { steps: FabFlowStep[] }) {
   if (steps.length === 0) {
     return null;
@@ -251,10 +284,8 @@ export function FabFlowList({ steps }: { steps: FabFlowStep[] }) {
     <ol aria-labelledby="fab-flow-heading" className="fab-flow">
       {steps.map((step) => {
         const title = step.recipe?.name || step.name || "Untitled step";
-        const meta = [
-          step.instrument?.name,
-          new Date(step.created_at).toLocaleDateString(),
-        ].filter(Boolean);
+        const meta = [step.instrument?.name, stepDate(step)].filter(Boolean);
+        const values = stepValues(step);
         return (
           <li key={step.id}>
             <span aria-hidden="true" className="fab-flow-index">
@@ -272,6 +303,15 @@ export function FabFlowList({ steps }: { steps: FabFlowStep[] }) {
               </Link>
               {meta.length > 0 ? (
                 <p className="fab-flow-meta">{meta.join(" · ")}</p>
+              ) : null}
+              {values.length > 0 ? (
+                <p className="fab-flow-params">
+                  {values.map(([key, value]) => (
+                    <span key={key}>
+                      <code>{key}</code> {formatResultValue(value)}
+                    </span>
+                  ))}
+                </p>
               ) : null}
               {step.body ? <p className="fab-flow-note">{step.body}</p> : null}
               <p className="fab-flow-refs">
@@ -339,128 +379,6 @@ export function detailEntries(entity: Entity): [string, string][] {
     push(key, value);
   }
   return entries;
-}
-
-function formatBytes(value: unknown): string | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return null;
-  }
-  if (value < 1024) {
-    return `${value} B`;
-  }
-  const units = ["KB", "MB", "GB", "TB"];
-  let size = value / 1024;
-  let unit = units[0];
-  for (const nextUnit of units.slice(1)) {
-    if (size < 1024) {
-      break;
-    }
-    size /= 1024;
-    unit = nextUnit;
-  }
-  return `${size.toFixed(size >= 10 ? 0 : 1)} ${unit}`;
-}
-
-export function artifactDownloadUrl(artifact: Entity): string {
-  return `/api/artifacts/${encodeURIComponent(artifact.id)}/download`;
-}
-
-export function ArtifactCard({
-  artifact,
-  onZoom,
-}: {
-  artifact: Entity;
-  onZoom?: (artifact: Entity) => void;
-}) {
-  const downloadUrl = artifactDownloadUrl(artifact);
-  const mediaType = stringField(artifact.media_type);
-  const dataFormat = stringField(artifact.data_format);
-  const size = formatBytes(artifact.size_bytes);
-  const displayName = artifact.name || artifact.accession;
-  const meta = [mediaType || dataFormat || "File", size]
-    .filter(Boolean)
-    .join(" · ");
-
-  if (mediaType.startsWith("image/")) {
-    // Plots are the payload: show them full size inline, no click required.
-    return (
-      <figure className="artifact-figure">
-        <button
-          aria-label={`View ${displayName} full screen`}
-          className="artifact-figure-zoom"
-          onClick={() => onZoom?.(artifact)}
-          type="button"
-        >
-          <img alt={displayName} loading="lazy" src={downloadUrl} />
-        </button>
-        <figcaption className="artifact-figure-caption">
-          <div>
-            <h3>{displayName}</h3>
-            <p>{meta}</p>
-          </div>
-          <a href={downloadUrl} download>
-            Download
-          </a>
-        </figcaption>
-      </figure>
-    );
-  }
-
-  return (
-    <article className="artifact-card">
-      <div className="artifact-file-type" aria-hidden="true">
-        {(dataFormat || mediaType || "file").slice(0, 8)}
-      </div>
-      <div>
-        <h3>{displayName}</h3>
-        <p>{meta}</p>
-        <a href={downloadUrl} download>
-          Download
-        </a>
-      </div>
-    </article>
-  );
-}
-
-export function ImageLightbox({
-  artifact,
-  onClose,
-}: {
-  artifact: Entity;
-  onClose: () => void;
-}) {
-  const displayName = artifact.name || artifact.accession;
-
-  useEffect(() => {
-    function closeOnEscape(event: KeyboardEvent): void {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
-
-  return (
-    <div
-      aria-label={displayName}
-      aria-modal="true"
-      className="image-lightbox"
-      onClick={onClose}
-      role="dialog"
-    >
-      <button
-        aria-label="Close full screen view"
-        className="image-lightbox-close"
-        onClick={onClose}
-        type="button"
-      >
-        ×
-      </button>
-      <img alt={displayName} src={artifactDownloadUrl(artifact)} />
-      <p className="image-lightbox-caption">{displayName}</p>
-    </div>
-  );
 }
 
 const LINK_RELATIONS: EdgeRelation[] = [
@@ -561,24 +479,6 @@ function UnlinkControl({
   );
 }
 
-/** Merge newly picked files, skipping name+size duplicates. */
-function mergeFiles(current: File[], added: Iterable<File>): File[] {
-  const next = [...current];
-  for (const file of added) {
-    const isDuplicate = next.some(
-      (existing) => existing.name === file.name && existing.size === file.size,
-    );
-    if (!isDuplicate) {
-      next.push(file);
-    }
-  }
-  return next;
-}
-
-function attachFileKey(file: File): string {
-  return `${file.name}:${file.size}`;
-}
-
 function AttachFileControl({
   entity,
   onDone,
@@ -597,41 +497,24 @@ function AttachFileControl({
   );
   const [isUploading, setIsUploading] = useState(false);
 
-  function addFiles(picked: FileList | null): void {
-    if (picked && picked.length > 0) {
-      // Copy now: Safari empties this FileList in place when the input is
-      // cleared, which happens before React runs the updater.
-      const files = Array.from(picked);
-      setFiles((current) => mergeFiles(current, files));
-    }
-  }
-
   function removeFile(index: number): void {
     const removed = files[index];
     setFiles((current) => current.filter((_, i) => i !== index));
     if (removed) {
       setUploadErrors((current) => {
         const next = { ...current };
-        delete next[attachFileKey(removed)];
+        delete next[fileKey(removed)];
         return next;
       });
     }
   }
 
   async function uploadAll(): Promise<void> {
-    const failed: File[] = [];
-    const errors: Record<string, string> = {};
-    let uploadedCount = 0;
-    for (const file of files) {
-      try {
-        await uploadArtifact(file, { linkEntityId: entity.id, relation });
-        uploadedCount += 1;
-      } catch (error: unknown) {
-        failed.push(file);
-        errors[attachFileKey(file)] =
-          error instanceof Error ? error.message : "The upload failed.";
-      }
-    }
+    const { uploaded, failed, errors } = await uploadFilesTo(
+      entity.id,
+      files,
+      relation,
+    );
     // Only the files that made it are cleared; failures stay selected with
     // their error so they can be retried without recapturing.
     setFiles(failed);
@@ -641,7 +524,7 @@ function AttachFileControl({
         `Upload failed for: ${failed.map((file) => file.name).join(", ")} — ` +
           "the files are still selected below; retry or remove them.",
       );
-    } else if (uploadedCount > 0) {
+    } else if (uploaded.length > 0) {
       // A full success refreshes the page data. On partial failure the
       // refresh is deferred (it would remount this control and lose the
       // retained files); the retry that clears the list triggers it.
@@ -661,35 +544,11 @@ function AttachFileControl({
         void uploadAll().finally(() => setIsUploading(false));
       }}
     >
-      <div className="attach-sources">
-        <label className="attachment-browse attach-source">
-          Take photo
-          <input
-            accept="image/*"
-            aria-label="Take a photo to attach"
-            capture="environment"
-            disabled={isUploading}
-            onChange={(event) => {
-              addFiles(event.target.files);
-              event.target.value = "";
-            }}
-            type="file"
-          />
-        </label>
-        <label className="attachment-browse attach-source">
-          Choose files
-          <input
-            aria-label="Attach files to this record"
-            disabled={isUploading}
-            multiple
-            onChange={(event) => {
-              addFiles(event.target.files);
-              event.target.value = "";
-            }}
-            type="file"
-          />
-        </label>
-      </div>
+      <AttachSources
+        disabled={isUploading}
+        filesLabel="Attach files to this record"
+        onAdd={(added) => setFiles((current) => mergeFiles(current, added))}
+      />
       <select
         aria-label="How the file relates to this record"
         disabled={isUploading}
@@ -710,29 +569,13 @@ function AttachFileControl({
               ? `Attach ${files.length} files`
               : "Attach"}
       </button>
-      {files.length > 0 ? (
-        <ul className="attach-file-list">
-          {files.map((file, index) => (
-            <li key={attachFileKey(file)}>
-              <span className="attachment-name">{file.name}</span>
-              {uploadErrors[attachFileKey(file)] ? (
-                <span className="attachment-error">
-                  {uploadErrors[attachFileKey(file)]}
-                </span>
-              ) : null}
-              <button
-                aria-label={`Remove ${file.name}`}
-                className="text-button"
-                disabled={isUploading}
-                onClick={() => removeFile(index)}
-                type="button"
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <AttachmentList
+        className="attach-file-list"
+        disabled={isUploading}
+        errors={uploadErrors}
+        files={files}
+        onRemove={removeFile}
+      />
     </form>
   );
 }
@@ -876,21 +719,9 @@ export function EntityPage() {
   // Identity-gated deployments 403 writes without a resolved login; hide
   // the results editing controls in that case (the header buttons follow
   // the shell's own status).
-  const [canWrite, setCanWrite] = useState(true);
-  useEffect(() => {
-    let cancelled = false;
-    getWhoami()
-      .then((whoami) => {
-        if (!cancelled && whoami.can_write === false) {
-          setCanWrite(false);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const canWrite = useCanWrite();
   const [reloadKey, setReloadKey] = useState(0);
+  const [isAddingSteps, setIsAddingSteps] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const navigate = useNavigate();
 
@@ -1079,6 +910,11 @@ export function EntityPage() {
             ),
         )
       : [];
+  // A setup's Experiment notes live in its running log, not the Notes list.
+  const listedNotes =
+    entity.entity_type === "experiment_setup"
+      ? notes.filter((note) => !isLogNote(note))
+      : notes;
   const ownBody = stringField(entity.body);
   const details = detailEntries(entity);
   // Clone/Supersede route through the templated New-record form, so they only
@@ -1161,6 +997,11 @@ export function EntityPage() {
                 </Link>
               </>
             ) : null}
+            {entity.entity_type === "device" ? (
+              <Link className="entity-action-link" to={logMeasurementLink(entity.id)}>
+                Log measurement
+              </Link>
+            ) : null}
             <PrintLabel entityId={entity.id} />
           </div>
         </div>
@@ -1183,6 +1024,25 @@ export function EntityPage() {
             setIsEditing(false);
             setReloadKey((key) => key + 1);
           }}
+        />
+      ) : null}
+
+      {!isEditing && entity.entity_type === "experiment_setup" ? (
+        <SetupLog
+          etag={etag}
+          events={events}
+          linked={linked}
+          notes={notes.filter(isLogNote)}
+          onSetupChanged={(updated) =>
+            setPageData((current) =>
+              current
+                ? { ...current, entity: updated.data, etag: updated.etag }
+                : current,
+            )
+          }
+          onZoom={setZoomedArtifact}
+          relatedEdges={relatedEdges}
+          setup={entity}
         />
       ) : null}
 
@@ -1220,6 +1080,57 @@ export function EntityPage() {
           key={`${entity.id}-${entity.version}`}
           onChanged={refresh}
           summaries={summaryNodes}
+        />
+      ) : null}
+
+      {!isEditing && entity.entity_type === "fab_step" ? (
+        <ValueMapSection
+          canWrite={canWrite}
+          eyebrow="Run"
+          key={`${entity.id}-${entity.version}`}
+          noun="parameters"
+          onSave={async (params) => {
+            await patchEntity("fab_step", entity.id, { params }, etag ?? undefined);
+            refresh();
+          }}
+          title="Parameters"
+          value={valueMapOf(entity.params)}
+        />
+      ) : null}
+
+      {!isEditing && entity.entity_type === "measurement_run" ? (
+        <ValueMapSection
+          canWrite={canWrite}
+          eyebrow="Numbers"
+          key={`${entity.id}-${entity.version}`}
+          noun="results"
+          onSave={async (results) => {
+            await patchEntity("measurement_run", entity.id, { results }, etag ?? undefined);
+            refresh();
+          }}
+          title="Results"
+          value={valueMapOf(entity.results)}
+        />
+      ) : null}
+
+      {!isEditing && entity.entity_type === "fab_recipe" ? (
+        <ValueMapSection
+          canWrite={canWrite}
+          eyebrow="Prompted on each step"
+          key={`${entity.id}-${entity.version}`}
+          noun="parameters"
+          onSave={async (map) => {
+            await patchEntity(
+              "fab_recipe",
+              entity.id,
+              { param_defs: mapToParamDefs(map) },
+              etag ?? undefined,
+            );
+            refresh();
+          }}
+          optionalValues
+          title="Step parameters"
+          value={paramDefsToMap(paramDefsOf(entity))}
         />
       ) : null}
 
@@ -1263,13 +1174,34 @@ export function EntityPage() {
               <p className="eyebrow">Process</p>
               <h2 id="fab-flow-heading">Fab flow</h2>
             </div>
-            <Link
-              className="secondary-button"
-              to={`/new?template=Fab+Step&for=${encodeURIComponent(entity.id)}`}
-            >
-              + Add step
-            </Link>
+            <div className="entity-header-actions">
+              <Link
+                className="secondary-button"
+                to={`/new?template=Fab+Step&for=${encodeURIComponent(entity.id)}`}
+              >
+                + Add step
+              </Link>
+              {canWrite ? (
+                <button
+                  aria-expanded={isAddingSteps}
+                  className="secondary-button"
+                  onClick={() => setIsAddingSteps((open) => !open)}
+                  type="button"
+                >
+                  {isAddingSteps ? "Close" : "Add several steps"}
+                </button>
+              ) : null}
+            </div>
           </div>
+          {isAddingSteps && canWrite ? (
+            <FabStepTable
+              onCreated={() => {
+                setIsAddingSteps(false);
+                refresh();
+              }}
+              wafer={entity}
+            />
+          ) : null}
           <FabFlowList steps={fabFlow} />
           {areRelatedRecordsAvailable && fabFlow.length === 0 ? (
             <p className="empty-state">
@@ -1296,7 +1228,7 @@ export function EntityPage() {
             </Link>
           </div>
           <div className="related-list">
-            {notes.map((note) => (
+            {listedNotes.map((note) => (
               <div className="related-item" key={note.id}>
                 <NoteCard note={note} />
                 <span className="linked-record-actions">
@@ -1312,7 +1244,7 @@ export function EntityPage() {
                 </span>
               </div>
             ))}
-            {areRelatedRecordsAvailable && notes.length === 0 ? (
+            {areRelatedRecordsAvailable && listedNotes.length === 0 ? (
               <p className="empty-state">No related notes are recorded.</p>
             ) : null}
           </div>

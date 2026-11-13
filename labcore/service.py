@@ -22,6 +22,7 @@ from labcore.models.entities import (
     ProjectMemberMixin,
     ProjectStatus,
 )
+from labcore.results import validate_columns, validate_param_defs, validate_results
 
 # Typed tables that carry an optional project_id (see ProjectMemberMixin).
 PROJECT_MEMBER_TYPES: dict[str, type[SQLModel]] = {
@@ -273,15 +274,22 @@ def _validate_layout_payload(
         raise ValueError("invalid layout: " + "; ".join(errors))
 
 
-def _validate_results_payload(entity_type: str, typed: dict) -> None:
-    """Analysis results and summary columns are normalized on every write
-    path so the table endpoint never meets a malformed map."""
-    from labcore.results import validate_columns, validate_results
+_RESULT_FIELDS = {
+    ("analysis_run", "results"): validate_results,
+    ("measurement_run", "results"): validate_results,
+    ("fab_step", "params"): validate_results,
+    ("fab_recipe", "param_defs"): validate_param_defs,
+    ("result_summary", "columns"): validate_columns,
+}
 
-    if entity_type == "analysis_run" and "results" in typed:
-        typed["results"] = validate_results(typed["results"])
-    elif entity_type == "result_summary" and "columns" in typed:
-        typed["columns"] = validate_columns(typed["columns"])
+
+def _validate_results_payload(entity_type: str, typed: dict) -> None:
+    """Result maps, step params, and their column/parameter definitions are
+    normalized on every write path so table endpoints never meet a
+    malformed map."""
+    for (etype, field), validate in _RESULT_FIELDS.items():
+        if etype == entity_type and field in typed:
+            typed[field] = validate(typed[field])
 
 
 def _apply_setup_layout(

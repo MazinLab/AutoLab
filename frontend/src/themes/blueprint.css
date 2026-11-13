@@ -604,6 +604,19 @@ html[data-theme="blueprint"] {
 
 /* ---- Messages and status blocks ----------------------------------------- */
 
+[data-theme="blueprint"] .readonly-banner,
+[data-theme="blueprint"] .readonly-chip {
+  border-color: var(--al-warn);
+  color: var(--al-warn);
+  background: var(--al-warn-bg);
+}
+
+[data-theme="blueprint"] .readonly-chip {
+  border-radius: 3px;
+  font-family: var(--al-mono);
+  font-weight: 600;
+}
+
 [data-theme="blueprint"] .form-message--error,
 [data-theme="blueprint"] .mount-error,
 [data-theme="blueprint"] .outbox-dead {

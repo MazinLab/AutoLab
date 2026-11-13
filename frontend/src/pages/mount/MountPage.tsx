@@ -9,6 +9,7 @@ import {
   resolveAccession,
   type Entity,
 } from "../../api/client";
+import { ReadOnlyBanner, useCanWrite } from "../../shell/connection";
 import { AccessionScanner } from "../scan";
 import "./mount.css";
 
@@ -210,6 +211,7 @@ function EntitySummary({ entity }: { entity: Entity }) {
 }
 
 export function MountPage() {
+  const canWrite = useCanWrite();
   const [state, dispatch] = useReducer(mountReducer, INITIAL_STATE);
   const [cooldownName, setCooldownName] = useState("");
 
@@ -319,6 +321,7 @@ export function MountPage() {
 
   return (
     <section className="page-panel mount-page">
+      <ReadOnlyBanner />
       <p className="eyebrow">Experiment setup</p>
       <h1>Mount for a run</h1>
       <p className="lede">
@@ -371,14 +374,18 @@ export function MountPage() {
             <label htmlFor="cooldown-name">New setup name (optional)</label>
             <div className="field-row">
               <input
-                disabled={state.busy || state.pendingCooldown !== null}
+                disabled={
+                  state.busy || state.pendingCooldown !== null || !canWrite
+                }
                 id="cooldown-name"
                 onChange={(event) => setCooldownName(event.target.value)}
                 placeholder={`Setup on ${state.instrument.name || state.instrument.accession}`}
                 value={cooldownName}
               />
               <button
-                disabled={state.busy || state.pendingCooldown !== null}
+                disabled={
+                  state.busy || state.pendingCooldown !== null || !canWrite
+                }
                 onClick={() => void createCooldown()}
                 type="button"
               >
@@ -390,7 +397,7 @@ export function MountPage() {
           {state.pendingCooldown ? (
             <button
               className="retry-action"
-              disabled={state.busy}
+              disabled={state.busy || !canWrite}
               onClick={() => {
                 if (state.pendingCooldown) {
                   void linkCooldown(state.pendingCooldown, state.instrument);
@@ -409,7 +416,7 @@ export function MountPage() {
           <h2 id="device-heading">Scan the device</h2>
           <EntitySummary entity={state.cooldown} />
           <AccessionScanner
-            disabled={state.busy}
+            disabled={state.busy || !canWrite}
             inputLabel="Device accession"
             onAccession={selectDevice}
             submitLabel="Mount device"

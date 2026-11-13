@@ -32,11 +32,44 @@ def validate_results(results: object) -> dict:
             raise ValueError(
                 f"result key {key!r} must match {RESULT_KEY_RE.pattern} (units go in the name)"
             )
-        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-            raise ValueError(f"result {key!r} must be a number or a string")
-        if isinstance(value, float) and not math.isfinite(value):
-            raise ValueError(f"result {key!r} must be finite")
+        _validate_value(f"result {key!r}", value)
         clean[key] = value
+    return clean
+
+
+def _validate_value(label: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{label} must be a number or a string")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{label} must be finite")
+
+
+def validate_param_defs(param_defs: object) -> list[dict]:
+    """Return [{"key", "default"?}] (a null default means none) or raise ValueError."""
+    if not isinstance(param_defs, list):
+        raise ValueError("param_defs must be a list of {key, default} objects")
+    clean: list[dict] = []
+    seen: set[str] = set()
+    for entry in param_defs:
+        if not isinstance(entry, dict):
+            raise ValueError("each parameter definition must be an object with a key")
+        unknown = set(entry) - {"key", "default"}
+        if unknown:
+            raise ValueError(f"unknown parameter definition fields: {sorted(unknown)}")
+        key = entry.get("key")
+        if not isinstance(key, str) or not RESULT_KEY_RE.fullmatch(key):
+            raise ValueError(
+                f"parameter key {key!r} must match {RESULT_KEY_RE.pattern} (units go in the name)"
+            )
+        if key in seen:
+            raise ValueError(f"parameter key {key!r} is listed twice")
+        seen.add(key)
+        default = entry.get("default")
+        if default is None:
+            clean.append({"key": key})
+        else:
+            _validate_value(f"parameter {key!r} default", default)
+            clean.append({"key": key, "default": default})
     return clean
 
 

@@ -31,6 +31,7 @@ def test_templates_are_structurally_valid(client: TestClient) -> None:
             assert field["label"]
             assert field["type"] in {
                 "text", "number", "datetime", "entity", "select", "results",
+                "params", "param_defs",
             }
             assert set(field) <= {
                 "name", "label", "type", "unit", "required", "options", "default",

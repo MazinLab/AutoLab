@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 
-import { countOpenReviewTasks, getWhoami } from "../api/client";
+import { countOpenReviewTasks } from "../api/client";
 import autolabMark from "../assets/autolab-mark.svg";
 import { ActorPicker } from "../components/ActorPicker";
 import { OutboxIndicator } from "../components/OutboxIndicator";
 import { ThemeToggle } from "../components/ThemeToggle";
+import { type ConnectionStatus, useConnectionStatus } from "./connection";
 
 interface AppShellProps {
   children: ReactNode;
@@ -27,51 +28,17 @@ const navigation: readonly NavigationItem[] = [
 ];
 
 const QUEUE_BADGE_REFRESH_MS = 60_000;
-const STATUS_REFRESH_MS = 60_000;
-
-type ApiStatus = "checking" | "offline" | "read-only" | "connected";
-
-const STATUS_TEXT: Record<ApiStatus, string> = {
+const STATUS_TEXT: Record<ConnectionStatus, string> = {
   checking: "Checking API…",
   offline: "Offline — writes will queue",
   "read-only": "Connected — read only",
   connected: "Connected — full access",
 };
 
-/* Live replacement for the old static "Same-origin API" line: is the API
-   reachable from here, and will this network path be allowed to write? */
+/* Is the API reachable from here, and will this network path be allowed to
+   write? */
 function ApiStatusLine(): ReactNode {
-  const [status, setStatus] = useState<ApiStatus>("checking");
-
-  useEffect(() => {
-    let cancelled = false;
-    function refresh(): void {
-      getWhoami()
-        .then((whoami) => {
-          if (!cancelled) {
-            setStatus(whoami.can_write === false ? "read-only" : "connected");
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setStatus("offline");
-          }
-        });
-    }
-    refresh();
-    const timer = window.setInterval(refresh, STATUS_REFRESH_MS);
-    const onOnline = (): void => refresh();
-    const onOffline = (): void => setStatus("offline");
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-    };
-  }, []);
-
+  const status = useConnectionStatus();
   return (
     <div className={`sidebar-status sidebar-status--${status}`} role="status">
       <span className="status-dot" aria-hidden="true" />
@@ -82,6 +49,7 @@ function ApiStatusLine(): ReactNode {
 
 export function AppShell({ children }: AppShellProps) {
   const [queueCount, setQueueCount] = useState(0);
+  const isReadOnly = useConnectionStatus() === "read-only";
 
   useEffect(() => {
     let cancelled = false;
@@ -114,7 +82,18 @@ export function AppShell({ children }: AppShellProps) {
           <img alt="" aria-hidden="true" className="brand-mark" src={autolabMark} />
           <span>AutoLab</span>
         </NavLink>
-        <span className="environment-label">Mazin Lab</span>
+        {/* The sidebar status line is hidden on phones, which is where people
+            fill in forms in the cleanroom; this chip stays in view. */}
+        {isReadOnly ? (
+          <span
+            className="readonly-chip"
+            title="Not on the lab tailnet: nothing can be saved from this device."
+          >
+            Read only
+          </span>
+        ) : (
+          <span className="environment-label">Mazin Lab</span>
+        )}
       </header>
 
       <aside className="sidebar">
