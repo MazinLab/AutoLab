@@ -8,7 +8,11 @@ import {
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import userEvent from "@testing-library/user-event";
+
 import {
+  ApiError,
+  copyFabFlow,
   getEntity,
   getEntityEvents,
   getEntityLabel,
@@ -16,6 +20,8 @@ import {
   getLineageGraph,
   getPrinters,
   getRegistry,
+  listEntities,
+  searchEntities,
   type Entity,
   type FabFlowStep,
 } from "../api/client";
@@ -26,6 +32,7 @@ vi.mock("../api/client", async () => {
     await vi.importActual<typeof import("../api/client")>("../api/client");
   return {
     ...actual,
+    copyFabFlow: vi.fn(),
     getEntity: vi.fn(),
     getEntityEvents: vi.fn(),
     getEntityLabel: vi.fn(),
@@ -33,6 +40,8 @@ vi.mock("../api/client", async () => {
     getLineageGraph: vi.fn(),
     getPrinters: vi.fn(),
     getRegistry: vi.fn(),
+    listEntities: vi.fn(),
+    searchEntities: vi.fn(),
   };
 });
 
@@ -73,6 +82,9 @@ const steps: FabFlowStep[] = [
       accession: "INST-2026-0001",
       name: "AJA Sputter",
     },
+    version: 1,
+    copied_from: null,
+    unchanged_since_copy: false,
   },
   {
     id: "01900000-0000-7000-8000-000000000102",
@@ -91,6 +103,9 @@ const steps: FabFlowStep[] = [
       name: "BCl3 etch",
     },
     instrument: null,
+    version: 1,
+    copied_from: null,
+    unchanged_since_copy: false,
   },
 ];
 
@@ -130,6 +145,66 @@ function renderWafer() {
 }
 
 describe("wafer fab flow", () => {
+  it("shows the steps a refused copy found, and says nothing was copied", async () => {
+    vi.mocked(getFabFlow).mockResolvedValueOnce([]).mockResolvedValue(steps);
+    vi.mocked(copyFabFlow).mockRejectedValue(new ApiError(409, "wafer already has steps"));
+    // Wafers come from the typed list; global search only adds exact accessions.
+    vi.mocked(listEntities).mockResolvedValue([
+      { ...wafer, id: "wafer-on4", accession: "W-2026-0004", name: "ON4-old" },
+      { ...wafer, id: "wafer-on4b", accession: "W-2026-0006", name: "ON4" },
+    ]);
+    vi.mocked(searchEntities).mockResolvedValue([
+      { id: "dev-1", entity_type: "device", accession: "D-2026-0001", name: "ON4 d1" },
+    ]);
+    renderWafer();
+    await userEvent.click(await screen.findByRole("button", { name: "Copy steps from another wafer" }));
+    await userEvent.type(screen.getByLabelText("Wafer to copy steps from"), "ON4");
+    // Only wafers are offered, the exact name first.
+    const offered = await screen.findAllByRole("button", { name: /ON4.* W-2026-/ });
+    expect(offered.map((hit) => hit.textContent)).toEqual(["ON4 W-2026-0006", "ON4-old W-2026-0004"]);
+    expect(listEntities).toHaveBeenCalledWith("wafer", expect.objectContaining({ q: "ON4" }));
+    expect(screen.queryByRole("button", { name: /ON4 d1/ })).toBeNull();
+    await userEvent.click(offered[0]);
+    await userEvent.click(screen.getByRole("button", { name: "Copy steps" }));
+
+    expect(await screen.findByRole("list", { name: "Fab flow" })).toBeTruthy();
+    expect(getFabFlow).toHaveBeenLastCalledWith(wafer.id, { fresh: true });
+    expect(screen.getByText(/already had steps, so nothing was copied from ON4\./)).toBeTruthy();
+  });
+
+  it("reopens a clone's failed flow copy with its source, and retries it", async () => {
+    vi.mocked(getFabFlow).mockResolvedValue([]);
+    vi.mocked(copyFabFlow).mockResolvedValue(steps);
+    const source = { id: "wafer-on4", entity_type: "wafer" as const, accession: "W-2026-0004", name: "ON4" };
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: `/entity/${wafer.id}`,
+            state: {
+              flowCopyFailure: { source, error: "boom", sourceKey: "web:clone-1", actor: "actor-1" },
+            },
+          },
+        ]}
+      >
+        <Routes>
+          <Route path="/entity/:id" element={<EntityPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/fab flow was not copied \(boom\)/)).toBeTruthy();
+    expect(screen.getByText("ON4")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Copy steps" }));
+    // The clone's own key and actor: a copy that landed late is returned.
+    await waitFor(() =>
+      expect(copyFabFlow).toHaveBeenCalledWith(wafer.id, source.id, "web:clone-1", "actor-1"),
+    );
+    // The returned flow shows at once (no refetch) and the control is gone.
+    expect(await screen.findByRole("list", { name: "Fab flow" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy steps" })).toBeNull();
+  });
+
   it("lists the steps in order with their recipe, machine, and notes", async () => {
     renderWafer();
 

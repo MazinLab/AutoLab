@@ -601,6 +601,12 @@ export interface FabFlowStep {
   extra: Record<string, unknown>;
   recipe: FabFlowRef | null;
   instrument: FabFlowRef | null;
+  // Registry version, sent back on a flow save for optimistic concurrency.
+  version: number;
+  // The step this one was copied from with its wafer's flow.
+  copied_from: FabFlowRef | null;
+  // Recipe, machine, params, and notes still equal copied_from's.
+  unchanged_since_copy: boolean;
 }
 
 export interface ParamDef {
@@ -637,10 +643,74 @@ export async function createFabStepBatch(
   return result.data;
 }
 
-/** A wafer's fab steps in process order, with recipe and machine resolved. */
-export async function getFabFlow(entityId: string): Promise<FabFlowStep[]> {
+/** A wafer's fab steps in process order, with recipe and machine resolved.
+ * `fresh` adds a unique query so the service worker's NetworkFirst cache
+ * cannot answer a slow request with an older flow. */
+export async function getFabFlow(
+  entityId: string,
+  options: { fresh?: boolean } = {},
+): Promise<FabFlowStep[]> {
   const result = await apiRequest<{ steps: FabFlowStep[] }>(
-    `/api/entities/${encodeURIComponent(entityId)}/fab_flow`,
+    withQuery(`/api/entities/${encodeURIComponent(entityId)}/fab_flow`, {
+      fresh: options.fresh ? Date.now() : undefined,
+    }),
+  );
+  return result.data.steps;
+}
+
+/** Copy every step of the source wafer's flow onto a wafer that has none.
+ * A retry with the same source_key (and actor) returns the same flow. */
+export async function copyFabFlow(
+  targetWaferId: string,
+  sourceWaferId: string,
+  sourceKey: string,
+  actor: ActorOverride = undefined,
+): Promise<FabFlowStep[]> {
+  const result = await apiRequest<{ steps: FabFlowStep[] }>(
+    `/api/entities/${encodeURIComponent(targetWaferId)}/fab_flow/copy`,
+    {
+      ...jsonRequest({ source_wafer_id: sourceWaferId, source_key: sourceKey }),
+      method: "POST",
+      actor,
+    },
+  );
+  return result.data.steps;
+}
+
+export interface FabFlowStepFields {
+  step_index: number;
+  recipe_id: string | null;
+  instrument_id: string | null;
+  performed_at: string | null;
+  params: Record<string, ResultValue>;
+  body: string;
+}
+
+/** One step of a whole-flow save. A new step sends all its fields; an
+ * existing one sends id, version, and only the fields that changed
+ * (omitted means leave as is), so another edit made meanwhile through the
+ * step's own page is not reverted. */
+export type FabFlowSaveStep =
+  | FabFlowStepFields
+  | ({ id: string; version: number } & Partial<FabFlowStepFields>);
+
+export interface FabFlowSaveRequest {
+  steps: FabFlowSaveStep[];
+  deleted: { id: string; version: number }[];
+  source_key: string;
+}
+
+/** Replace a wafer's flow with the desired one in a single transaction.
+ * 412 when a changed step's version is stale or steps were added or
+ * removed meanwhile; a resend with the same source_key converges. */
+export async function saveFabFlow(
+  waferId: string,
+  request: FabFlowSaveRequest,
+  actor: ActorOverride = undefined,
+): Promise<FabFlowStep[]> {
+  const result = await apiRequest<{ steps: FabFlowStep[] }>(
+    `/api/entities/${encodeURIComponent(waferId)}/fab_flow`,
+    { ...jsonRequest(request), method: "PUT", actor },
   );
   return result.data.steps;
 }

@@ -1,9 +1,10 @@
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import {
   ACTOR_STORAGE_KEY,
   getEntity,
+  getFabFlow,
   getLineageGraph,
   getRegistry,
   getTemplates,
@@ -26,6 +27,12 @@ import {
 } from "../../components/TemplateForm";
 import { paramDefsOf, valueMapOf } from "../../components/StepParams";
 import { ReadOnlyBanner, useCanWrite } from "../../shell/connection";
+import {
+  copyFlowOnce,
+  type FlowCopyFailure,
+  newFlowCopyAttempt,
+  refusalMessage,
+} from "../entity/FabFlowCopy";
 
 const TEMPLATE_GROUPS = [
   { key: "projects", title: "Projects" },
@@ -173,6 +180,21 @@ export function NewEntityPage(): ReactElement {
   // Records that auto-print say so; otherwise people print a second label.
   const [labelPrinter, setLabelPrinter] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Cloning a wafer can bring its fab flow along: the source's step count
+  // (null until known or when it has none to offer) and the user's choice.
+  const [sourceFlowCount, setSourceFlowCount] = useState<number | null>(null);
+  const [copyFlow, setCopyFlow] = useState(true);
+  const [flowCopyStatus, setFlowCopyStatus] = useState<string | null>(null);
+  const [isCopyingFlow, setIsCopyingFlow] = useState(false);
+  // Bumped whenever the page moves on (another draft, a new template,
+  // unmount), so a copy finishing late cannot navigate away from it.
+  const copyRun = useRef(0);
+  useEffect(
+    () => () => {
+      copyRun.current += 1;
+    },
+    [],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -317,6 +339,30 @@ export function NewEntityPage(): ReactElement {
     };
   }, [projectParam]);
 
+  useEffect(() => {
+    // The count and the choice belong to one source: start over when it
+    // changes, and only count the source the URL names.
+    setSourceFlowCount(null);
+    setCopyFlow(true);
+    if (!fromParam || prefillEntity?.entity_type !== "wafer" || prefillEntity.id !== fromParam) {
+      return;
+    }
+    let cancelled = false;
+    // Fresh: a cached empty flow must not hide the choice.
+    getFabFlow(prefillEntity.id, { fresh: true })
+      .then((steps) => {
+        if (!cancelled) {
+          setSourceFlowCount(steps.length);
+        }
+      })
+      .catch(() => {
+        // Without the count the clone simply offers no flow copy.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fromParam, prefillEntity]);
+
   // Once the source record is known, preselect its template: note-backed
   // records match on their template column, everything else on entity type.
   // The graph is needed too: some record types are told apart by their links.
@@ -335,8 +381,84 @@ export function NewEntityPage(): ReactElement {
     }
   }, [templates, prefillEntity, prefillGraph]);
 
+  // Offered from the start; hidden only once the source is known to have no
+  // steps (a failed count keeps it: an empty source then fails visibly).
+  const flowSource =
+    fromParam && prefillEntity?.entity_type === "wafer" && sourceFlowCount !== 0
+      ? prefillEntity
+      : null;
+  const flowSourceLabel = flowSource ? flowSource.name || flowSource.accession : "";
+
+  // Each new wafer gets the source's steps. One wafer lands on its page,
+  // where a failed copy is reported and can be retried; several stay on the
+  // success card with the outcome.
+  async function copyFlowTo(wafers: Entity[], source: Entity): Promise<void> {
+    const run = ++copyRun.current;
+    setCreatedRecords(wafers);
+    setIsCopyingFlow(true);
+    setFlowCopyStatus(`Copying the fab flow from ${flowSourceLabel}…`);
+    const failed: string[] = [];
+    const refused: string[] = [];
+    let firstError = "";
+    const attempts = wafers.map(() => newFlowCopyAttempt());
+    for (const [index, wafer] of wafers.entries()) {
+      try {
+        const result = await copyFlowOnce(wafer.id, source.id, attempts[index]);
+        if (result.refused) {
+          refused.push(wafer.accession);
+        }
+      } catch (error: unknown) {
+        failed.push(wafer.accession);
+        firstError ||= error instanceof Error ? error.message : "copy failed";
+      }
+    }
+    if (run !== copyRun.current) {
+      return;
+    }
+    setIsCopyingFlow(false);
+    if (wafers.length === 1) {
+      // The attempt rides along so the first retry can reuse its key.
+      const failure: FlowCopyFailure = {
+        ...attempts[0],
+        source: {
+          id: source.id,
+          entity_type: source.entity_type,
+          accession: source.accession,
+          name: source.name,
+        },
+        error: firstError,
+        refusal:
+          refused.length > 0
+            ? refusalMessage(wafers[0].name || wafers[0].accession, flowSourceLabel)
+            : null,
+      };
+      navigate(
+        `/entity/${encodeURIComponent(wafers[0].id)}`,
+        failed.length + refused.length > 0 ? { state: { flowCopyFailure: failure } } : undefined,
+      );
+      return;
+    }
+    const problems = [
+      failed.length > 0
+        ? `The fab flow was not copied to ${failed.join(", ")} (${firstError}). ` +
+          "Open each and use Copy steps from another wafer."
+        : "",
+      refused.length > 0
+        ? `${refused.join(", ")} already had steps, so nothing was copied to ` +
+          `${refused.length === 1 ? "it" : "them"}.`
+        : "",
+    ].filter(Boolean);
+    setFlowCopyStatus(
+      problems.length > 0 ? problems.join(" ") : `Fab flow copied to all ${wafers.length} wafers.`,
+    );
+  }
+
   function handleBatchCreated(entities: Entity[]): void {
     const first = entities[0];
+    if (flowSource && copyFlow && first.entity_type === "wafer") {
+      void copyFlowTo(entities, flowSource);
+      return;
+    }
     // A setup's real work starts in the designer on its page, so go there
     // instead of the success card ("Create another" matters for wafers
     // and devices, not for cooldowns).
@@ -361,7 +483,25 @@ export function NewEntityPage(): ReactElement {
     handleBatchCreated([entity]);
   }
 
+  function moveOn(): void {
+    copyRun.current += 1;
+    setIsCopyingFlow(false);
+    setFlowCopyStatus(null);
+  }
+
+  // A create queued offline never reaches onCreated, so the copy cannot
+  // follow it; say so instead of silently dropping the choice.
+  function handleQueuedOffline(): void {
+    if (flowSource && copyFlow) {
+      setFlowCopyStatus(
+        `The fab flow from ${flowSourceLabel} cannot be copied offline. Once ` +
+          "the wafer has synced, open it and use Copy steps from another wafer.",
+      );
+    }
+  }
+
   function chooseTemplate(template: EntityTemplate): void {
+    moveOn();
     setSelectedTemplate(template);
     setCreatedRecords(null);
     setLabelError(null);
@@ -371,12 +511,14 @@ export function NewEntityPage(): ReactElement {
   // "Create another" keeps the form state (all fields and entity picks) so a
   // sibling record only needs a name tweak; "Start blank" remounts the form.
   function createAnother(): void {
+    moveOn();
     setCreatedRecords(null);
     setLabelError(null);
     setLabelPrinter(null);
   }
 
   function startBlank(): void {
+    moveOn();
     setCreatedRecords(null);
     setLabelError(null);
     setLabelPrinter(null);
@@ -526,7 +668,11 @@ export function NewEntityPage(): ReactElement {
         <div className="selected-template">
           <button
             className="text-button"
-            onClick={() => setSelectedTemplate(null)}
+            disabled={isCopyingFlow}
+            onClick={() => {
+              moveOn();
+              setSelectedTemplate(null);
+            }}
             type="button"
           >
             ← All templates
@@ -550,6 +696,7 @@ export function NewEntityPage(): ReactElement {
                     .join(", ")}
                 </p>
               ) : null}
+              {flowCopyStatus ? <p aria-live="polite">{flowCopyStatus}</p> : null}
               {labelPrinter ? (
                 <p>
                   {createdRecords.length === 1 ? "Label" : "Labels"} sent to{" "}
@@ -566,6 +713,7 @@ export function NewEntityPage(): ReactElement {
               </Link>
               <button
                 className="secondary-button"
+                disabled={isCopyingFlow}
                 onClick={createAnother}
                 type="button"
               >
@@ -573,6 +721,7 @@ export function NewEntityPage(): ReactElement {
               </button>
               <button
                 className="text-button"
+                disabled={isCopyingFlow}
                 onClick={startBlank}
                 type="button"
               >
@@ -589,6 +738,24 @@ export function NewEntityPage(): ReactElement {
             disabled={!canWrite}
             hidden={createdRecords !== null}
           >
+            {flowSource && selectedTemplate.entity_type === "wafer" ? (
+              <label className="flow-copy-choice">
+                <input
+                  checked={copyFlow}
+                  onChange={(event) => setCopyFlow(event.target.checked)}
+                  type="checkbox"
+                />
+                {`Copy fab flow from ${flowSourceLabel}` +
+                  (sourceFlowCount === null
+                    ? ""
+                    : ` (${sourceFlowCount} step${sourceFlowCount === 1 ? "" : "s"})`)}
+              </label>
+            ) : null}
+            {flowCopyStatus && !createdRecords ? (
+              <p aria-live="polite" className="form-message form-message--error">
+                {flowCopyStatus}
+              </p>
+            ) : null}
             <TemplateForm
               extraLinks={extraLinks}
               initialBody={initialBody}
@@ -604,6 +771,7 @@ export function NewEntityPage(): ReactElement {
               onCreated={handleCreated}
               onLabelError={setLabelError}
               onLabelPrinted={setLabelPrinter}
+              onQueuedOffline={handleQueuedOffline}
               template={selectedTemplate}
             />
           </fieldset>

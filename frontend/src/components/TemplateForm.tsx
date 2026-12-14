@@ -71,6 +71,9 @@ interface TemplateFormProps {
   onLabelError?: (message: string) => void;
   // The automatic label on create reached a printer (named).
   onLabelPrinted?: (printer: string) => void;
+  // The create could not reach the server and was queued in the outbox
+  // (onCreated is not called; the record syncs later).
+  onQueuedOffline?: () => void;
   // Prefill for clone/supersede flows: starting field values and body text.
   initialValues?: Record<string, string>;
   initialBody?: string;
@@ -931,6 +934,7 @@ export function TemplateForm({
   onBatchCreated,
   onLabelError,
   onLabelPrinted,
+  onQueuedOffline,
   initialValues,
   initialBody,
   extraLinks,
@@ -1653,6 +1657,7 @@ export function TemplateForm({
         }
         if (queued) {
           setQueuedOffline(true);
+          onQueuedOffline?.();
           if (notifyTargets.length > 0) {
             // Queued creates replay without their notify targets — say so
             // instead of letting the sender assume the DM went out.

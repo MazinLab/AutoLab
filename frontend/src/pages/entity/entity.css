@@ -970,3 +970,180 @@
     grid-row: auto;
   }
 }
+
+/* Whole-flow editor: step-table rows with a head (number and tags) and a
+   cluster of row actions. Changed rows get a colored edge, new rows a
+   dashed border, removed rows fade and strike through until saved. */
+.step-table textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 14em;
+  padding: 6px 8px;
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+  field-sizing: content;
+}
+
+.flow-edit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 12px;
+}
+
+.flow-edit-row > label,
+.flow-edit-row > .step-table-params,
+.flow-edit-summary {
+  grid-column: 1 / -1;
+}
+
+.flow-edit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  grid-column: 1;
+  grid-row: 1;
+  gap: 6px;
+}
+
+.flow-edit-actions {
+  display: flex;
+  align-self: start;
+  grid-column: 2;
+  grid-row: 1;
+  gap: 2px;
+}
+
+.flow-edit-row--edited {
+  border-color: #c98a2b;
+  box-shadow: inset 4px 0 0 #c98a2b;
+}
+
+.flow-edit-row--new {
+  border-style: dashed;
+  border-color: #17685b;
+}
+
+.flow-edit-row--removed {
+  opacity: 0.6;
+}
+
+.flow-edit-summary {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.flow-edit-index--renumbered {
+  outline: 2px dashed #c98a2b;
+  outline-offset: 1px;
+}
+
+.flow-tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.flow-tag--edited {
+  color: #6b4100;
+  background: #f8e7c6;
+}
+
+.flow-tag--new {
+  color: #0e4d43;
+  background: #d6ebe4;
+}
+
+.flow-tag--removed {
+  color: #7a2a1f;
+  background: #f5dcd6;
+}
+
+.flow-tag--copied {
+  cursor: help;
+}
+
+.fab-flow-meta .flow-tag {
+  margin-left: 4px;
+}
+
+.flow-edit-count {
+  align-self: center;
+  margin-right: auto;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.flow-copy {
+  display: grid;
+  margin-top: 14px;
+  gap: 10px;
+}
+
+.flow-copy-source {
+  margin: 0;
+}
+
+/* One line per step needs about 900 px of panel; below that the rows stay
+   stacked cards. Recipe names run long ("ASML - AirWIMKID v2 - Feedline
+   Liftoff"), so the recipe gets the room, and the parameter column is as
+   wide as the recipe's parameters, which is nothing for most recipes. */
+@media (min-width: 1360px) {
+  /* One line per step; parameters, when the step has any, get a second
+     line under the content columns so keys like exposure_time_s fit. */
+  .flow-edit-row {
+    grid-template-columns:
+      72px minmax(150px, 0.8fr) minmax(160px, 1.8fr) minmax(110px, 1fr)
+      minmax(180px, 2fr) auto;
+    align-items: start;
+  }
+
+  .flow-edit-row--removed {
+    grid-template-columns: 72px minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .flow-edit-row > label,
+  .flow-edit-summary,
+  .flow-edit-head,
+  .flow-edit-actions {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .flow-edit-row > .step-table-params {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 2 / -2;
+    grid-row: 2;
+    gap: 6px 10px;
+  }
+
+  .flow-edit-row > .step-table-params:empty {
+    display: none;
+  }
+
+  .flow-edit-row > .step-table-params > label {
+    flex: 0 1 140px;
+  }
+
+  .flow-edit-row > .step-table-params input {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .flow-edit-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

@@ -45,27 +45,18 @@ function isFabMachine(option: SearchResult): boolean {
   return !category || category === "fab";
 }
 
-export function FabStepTable({
-  wafer,
-  onCreated,
-}: {
-  wafer: Entity;
-  onCreated: (steps: Entity[]) => void;
-}): ReactElement {
-  const nextId = useRef(1);
-  const [rows, setRows] = useState<StepRow[]>(() => [
-    { id: 0, performedAt: datetimeLocalNow(), recipeId: "", instrumentId: "", typed: {}, body: "" },
-  ]);
+export const FAB_OPTIONS_ERROR =
+  "Recipes and machines could not be loaded; steps can still be entered.";
+
+/** Recipe and fab machine choices for step rows; null error while fine. */
+export function useFabStepOptions(): {
+  recipes: SearchResult[];
+  machines: SearchResult[];
+  loadError: string | null;
+} {
   const [recipes, setRecipes] = useState<SearchResult[]>([]);
   const [machines, setMachines] = useState<SearchResult[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [focusRow, setFocusRow] = useState<number | null>(null);
-  const formRef = useRef<HTMLFormElement>(null);
-  // Set after a failure whose outcome is unknown: the rows freeze and only
-  // this exact request (same source_key) is sent again.
-  const [uncertain, setUncertain] = useState<BatchAttempt | null>(null);
-
+  const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     Promise.all([loadDropdownOptions("fab_recipe"), loadDropdownOptions("instrument")])
@@ -77,13 +68,41 @@ export function FabStepTable({
       })
       .catch(() => {
         if (!cancelled) {
-          setError("Recipes and machines could not be loaded; steps can still be entered.");
+          setLoadError(FAB_OPTIONS_ERROR);
         }
       });
     return () => {
       cancelled = true;
     };
   }, []);
+  return { recipes, machines, loadError };
+}
+
+export function FabStepTable({
+  wafer,
+  onCreated,
+}: {
+  wafer: Entity;
+  onCreated: (steps: Entity[]) => void;
+}): ReactElement {
+  const nextId = useRef(1);
+  const [rows, setRows] = useState<StepRow[]>(() => [
+    { id: 0, performedAt: datetimeLocalNow(), recipeId: "", instrumentId: "", typed: {}, body: "" },
+  ]);
+  const { recipes, machines, loadError } = useFabStepOptions();
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [focusRow, setFocusRow] = useState<number | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Set after a failure whose outcome is unknown: the rows freeze and only
+  // this exact request (same source_key) is sent again.
+  const [uncertain, setUncertain] = useState<BatchAttempt | null>(null);
+
+  useEffect(() => {
+    if (loadError) {
+      setError(loadError);
+    }
+  }, [loadError]);
 
   useEffect(() => {
     if (focusRow !== null) {

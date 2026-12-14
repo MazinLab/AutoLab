@@ -5,17 +5,24 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import select
 
 from app.api.entities import ActorDep, SessionDep
 from labcore.events import list_events
-from labcore.fab import TargetNotFoundError, create_fab_steps
+from labcore.fab import (
+    FlowNotEmptyError,
+    StaleFlowError,
+    TargetNotFoundError,
+    copy_fab_flow,
+    create_fab_steps,
+    edit_fab_flow,
+    flow_steps,
+    step_links,
+    unchanged_copies,
+)
 from labcore.lineage import add_edge, lineage, lineage_graph, remove_edge
 from labcore.lineage_label import lineage_label
-from labcore.models.base import EntityRegistry
-from labcore.models.edges import ProvenanceEdge, RelationType
-from labcore.models.entities import FabStep
-from labcore.service import resolve_registry
+from labcore.models.edges import RelationType
+from labcore.service import StaleVersionError, resolve_registry
 
 router = APIRouter(prefix="/api")
 
@@ -179,71 +186,27 @@ def _hydrate_names(session, result: list[dict] | dict) -> None:
         node["name"] = summary.get("name", "") if summary else ""
 
 
-@router.get("/entities/{entity_id}/fab_flow")
-def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
-    """The wafer's process history: its fab steps in order, resolved.
-
-    A step links to its wafer and its recipe with the same relation
-    (refers_to) and to the machine with performed_on, so reading the flow
-    from raw lineage would cost one request per step and still leave the
-    client to tell recipe from wafer. Resolving it here keeps the wafer page
-    to a single call.
-    """
+def _fab_flow(session: SessionDep, entity_id: uuid.UUID) -> dict:
     from app.api.meta import _entity_summaries
 
-    if resolve_registry(session, entity_id) is None:
-        raise HTTPException(404, "entity not found")
-
-    step_rows = session.exec(
-        select(FabStep, EntityRegistry)
-        .join(EntityRegistry, EntityRegistry.id == FabStep.id)
-        .join(ProvenanceEdge, ProvenanceEdge.src_id == FabStep.id)
-        .where(
-            ProvenanceEdge.dst_id == entity_id,
-            ProvenanceEdge.relation == RelationType.REFERS_TO,
-        )
-    ).all()
-    if not step_rows:
-        return {"steps": []}
-
-    step_ids = {step.id for step, _ in step_rows}
-    # Every outbound link a step can carry: refers_to reaches both the wafer
-    # and the recipe, performed_on reaches the machine.
-    edges = session.exec(
-        select(ProvenanceEdge).where(
-            ProvenanceEdge.src_id.in_(step_ids),
-            ProvenanceEdge.relation.in_(
-                [RelationType.REFERS_TO, RelationType.PERFORMED_ON]
-            ),
-        )
-    ).all()
-    summaries = _entity_summaries(session, {edge.dst_id for edge in edges})
-    linked: dict[uuid.UUID, dict[str, dict]] = {}
-    for edge in edges:
-        summary = summaries.get(edge.dst_id)
-        if summary is None or summary["entity_type"] not in {
-            "fab_recipe",
-            "instrument",
-        }:
-            continue
-        linked.setdefault(edge.src_id, {})[summary["entity_type"]] = summary
-
-    # step_index is the crew's ordering; when the step really happened
-    # (else when it was recorded) breaks ties so a re-run of the same index
-    # keeps a stable, meaningful position.
-    step_rows.sort(
-        key=lambda row: (
-            row[0].step_index,
-            row[0].performed_at or row[1].created_at,
-            row[1].created_at,
-            row[1].id,
-        )
+    steps = flow_steps(session, entity_id)
+    links = step_links(session, {step.id for step, _ in steps})
+    unchanged = unchanged_copies(session, links)
+    summaries = _entity_summaries(
+        session,
+        {
+            ref
+            for link in links.values()
+            for ref in (link.recipe, link.instrument, link.copied_from)
+            if ref is not None
+        },
     )
     return {
         "steps": [
             {
                 "id": step.id,
                 "accession": registry.accession,
+                "version": registry.version,
                 "step_index": step.step_index,
                 "name": step.name,
                 "body": step.body,
@@ -251,12 +214,81 @@ def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
                 "params": step.params,
                 "extra": step.extra,
                 "created_at": registry.created_at,
-                "recipe": linked.get(step.id, {}).get("fab_recipe"),
-                "instrument": linked.get(step.id, {}).get("instrument"),
+                "recipe": summaries.get(links[step.id].recipe),
+                "instrument": summaries.get(links[step.id].instrument),
+                "copied_from": summaries.get(links[step.id].copied_from),
+                "unchanged_since_copy": step.id in unchanged,
             }
-            for step, registry in step_rows
+            for step, registry in steps
         ]
     }
+
+
+@router.get("/entities/{entity_id}/fab_flow")
+def get_fab_flow(entity_id: uuid.UUID, session: SessionDep) -> dict:
+    """The wafer's process history: its fab steps in order, resolved.
+
+    A step links to its wafer, its recipe, and (for a copy) its source step
+    with the same relation (refers_to) and to the machine with performed_on,
+    so reading the flow from raw lineage would cost one request per step and
+    still leave the client to tell them apart. Resolving it here keeps the
+    wafer page to a single call.
+    """
+    if resolve_registry(session, entity_id) is None:
+        raise HTTPException(404, "entity not found")
+    return _fab_flow(session, entity_id)
+
+
+class FabFlowCopyIn(BaseModel):
+    source_wafer_id: uuid.UUID
+    source_key: str | None = None
+
+
+@router.post("/entities/{entity_id}/fab_flow/copy", status_code=201)
+def copy_fab_flow_route(
+    entity_id: uuid.UUID, body: FabFlowCopyIn, session: SessionDep, actor: ActorDep
+) -> dict:
+    """Start a wafer's flow as a copy of another wafer's, all or nothing."""
+    try:
+        copy_fab_flow(
+            session, body.source_wafer_id, entity_id, actor_id=actor, source_key=body.source_key
+        )
+    except TargetNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except FlowNotEmptyError as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return _fab_flow(session, entity_id)
+
+
+class FabFlowEditIn(BaseModel):
+    steps: list
+    deleted: list = []
+    source_key: str | None = None
+
+
+@router.put("/entities/{entity_id}/fab_flow")
+def edit_fab_flow_route(
+    entity_id: uuid.UUID, body: FabFlowEditIn, session: SessionDep, actor: ActorDep
+) -> dict:
+    """Save a bulk edit of the wafer's flow in one transaction.
+
+    412 means the flow changed since the client loaded it; nothing was saved.
+    """
+    try:
+        edit_fab_flow(
+            session, entity_id, body.steps, body.deleted, actor_id=actor, source_key=body.source_key
+        )
+    except TargetNotFoundError as exc:
+        raise HTTPException(404, str(exc))
+    except (StaleFlowError, StaleVersionError) as exc:
+        raise HTTPException(412, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except IntegrityError as exc:
+        raise HTTPException(409, f"conflicts with a database constraint: {exc.orig}")
+    return _fab_flow(session, entity_id)
 
 
 class FabStepBatchIn(BaseModel):

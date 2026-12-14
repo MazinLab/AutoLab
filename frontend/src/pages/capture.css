@@ -1172,3 +1172,12 @@ a.secondary-button {
 .uncertain-batch p {
   margin: 0 0 6px;
 }
+
+/* Clone of a wafer: bring its fab flow along. */
+.flow-copy-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-weight: 700;
+}

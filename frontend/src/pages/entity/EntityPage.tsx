@@ -1,5 +1,5 @@
 import { type ReactElement, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import {
   ApiError,
@@ -52,6 +52,8 @@ import { SetupDesigner } from "../setup/SetupDesigner";
 import { EntityEditor } from "./EntityEditor";
 import { entityRoute, logMeasurementLink } from "./entityRoute";
 import { ArtifactCard, ImageLightbox } from "./ArtifactCard";
+import { CopyFlowControl, flowCopyFailureOf } from "./FabFlowCopy";
+import { AsCopiedTag, FabFlowEditor } from "./FabFlowEditor";
 import { FabStepTable } from "./FabStepTable";
 import { ValueMapSection } from "./ValueMapSection";
 import { isLogNote, SetupLog } from "./SetupLog";
@@ -301,8 +303,10 @@ export function FabFlowList({ steps }: { steps: FabFlowStep[] }) {
                 </span>
                 {title}
               </Link>
-              {meta.length > 0 ? (
-                <p className="fab-flow-meta">{meta.join(" · ")}</p>
+              {meta.length > 0 || step.unchanged_since_copy ? (
+                <p className="fab-flow-meta">
+                  {meta.join(" · ")} <AsCopiedTag step={step} />
+                </p>
               ) : null}
               {values.length > 0 ? (
                 <p className="fab-flow-params">
@@ -722,6 +726,12 @@ export function EntityPage() {
   const canWrite = useCanWrite();
   const [reloadKey, setReloadKey] = useState(0);
   const [isAddingSteps, setIsAddingSteps] = useState(false);
+  const [isEditingFlow, setIsEditingFlow] = useState(false);
+  const [isCopyingFlow, setIsCopyingFlow] = useState(false);
+  // A copy the server refused because the wafer already had steps.
+  const [flowCopyRefusal, setFlowCopyRefusal] = useState<string | null>(null);
+  // A clone whose flow copy failed lands here with the source wafer.
+  const flowCopyFailure = flowCopyFailureOf(useLocation().state);
   const [actionError, setActionError] = useState<string | null>(null);
   const navigate = useNavigate();
 
@@ -737,6 +747,9 @@ export function EntityPage() {
     setIsLoadingActivity(true);
     setIsHistoryAvailable(false);
     setAreRelatedRecordsAvailable(false);
+    setIsEditingFlow(false);
+    setIsCopyingFlow(false);
+    setFlowCopyRefusal(null);
 
     const load = async () => {
       const registry = await getRegistry(id);
@@ -931,6 +944,30 @@ export function EntityPage() {
   const refresh = () => {
     setActionError(null);
     setReloadKey((key) => key + 1);
+  };
+  // The flow a save or copy returned, applied as is: a refetch could be
+  // answered from the service worker's cache. Deleted steps also leave
+  // Related records, where flow steps would otherwise reappear.
+  const applyFlow = (waferId: string, nextFlow: FabFlowStep[]) => {
+    const nextIds = new Set(nextFlow.map((step) => step.id));
+    setPageData((current) => {
+      // A response that lands after the user moved to another record is
+      // not this page's flow.
+      if (current?.entity.id !== waferId) {
+        return current;
+      }
+      const dropped = new Set(
+        current.fabFlow.filter((step) => !nextIds.has(step.id)).map((step) => step.id),
+      );
+      return {
+        ...current,
+        fabFlow: nextFlow,
+        linked: current.linked.filter((node) => !dropped.has(node.id)),
+        relatedEdges: current.relatedEdges.filter(
+          (edge) => !dropped.has(edge.src_id) && !dropped.has(edge.dst_id),
+        ),
+      };
+    });
   };
   const edgesFor = (recordId: string): LineageEdge[] =>
     relatedEdges.filter(
@@ -1181,7 +1218,7 @@ export function EntityPage() {
               >
                 + Add step
               </Link>
-              {canWrite ? (
+              {canWrite && !isEditingFlow ? (
                 <button
                   aria-expanded={isAddingSteps}
                   className="secondary-button"
@@ -1191,8 +1228,64 @@ export function EntityPage() {
                   {isAddingSteps ? "Close" : "Add several steps"}
                 </button>
               ) : null}
+              {canWrite && fabFlow.length > 0 && !isEditingFlow && !isAddingSteps ? (
+                <button
+                  className="secondary-button"
+                  onClick={() => {
+                    setIsAddingSteps(false);
+                    setIsEditingFlow(true);
+                  }}
+                  type="button"
+                >
+                  Edit steps
+                </button>
+              ) : null}
+              {canWrite &&
+              areRelatedRecordsAvailable &&
+              fabFlow.length === 0 &&
+              !flowCopyFailure ? (
+                <button
+                  aria-expanded={isCopyingFlow}
+                  className="secondary-button"
+                  onClick={() => setIsCopyingFlow((open) => !open)}
+                  type="button"
+                >
+                  {isCopyingFlow ? "Close" : "Copy steps from another wafer"}
+                </button>
+              ) : null}
             </div>
           </div>
+          {canWrite &&
+          areRelatedRecordsAvailable &&
+          fabFlow.length === 0 &&
+          (isCopyingFlow || flowCopyFailure) ? (
+            <CopyFlowControl
+              failure={flowCopyFailure}
+              onCopied={(copied, refusal) => {
+                navigate(".", { replace: true, state: null });
+                setIsCopyingFlow(false);
+                setFlowCopyRefusal(refusal);
+                applyFlow(entity.id, copied);
+              }}
+              wafer={entity}
+            />
+          ) : null}
+          {(flowCopyRefusal ?? flowCopyFailure?.refusal) && fabFlow.length > 0 ? (
+            <p className="form-message form-message--error">
+              {flowCopyRefusal ?? flowCopyFailure?.refusal}
+            </p>
+          ) : null}
+          {/* Mounted while editing even if writes become refused, so the
+              draft survives; the editor disables saving instead. */}
+          {isEditingFlow ? (
+            <FabFlowEditor
+              canWrite={canWrite}
+              onClose={() => setIsEditingFlow(false)}
+              onSaved={(saved) => applyFlow(entity.id, saved)}
+              steps={fabFlow}
+              wafer={entity}
+            />
+          ) : null}
           {isAddingSteps && canWrite ? (
             <FabStepTable
               onCreated={() => {
@@ -1202,7 +1295,7 @@ export function EntityPage() {
               wafer={entity}
             />
           ) : null}
-          <FabFlowList steps={fabFlow} />
+          {isEditingFlow ? null : <FabFlowList steps={fabFlow} />}
           {areRelatedRecordsAvailable && fabFlow.length === 0 ? (
             <p className="empty-state">
               No fab steps recorded yet — add one to start the flow.
